@@ -6,5 +6,12 @@ cooldowns:
   frost: 25
   pulse: 18
   vanish: 40
+  strength: 60
+  inferno: 60
+  gravity: 30
+  mirror: 30
+  thief: 60
+  time: 45
+  storm: 30
 # Minutes before the same killer can take from the same victim again
 steal-cooldown-minutes: 10

@@ -4,8 +4,18 @@ import net.kyori.adventure.text.Component;
 import net.kyori.adventure.text.format.NamedTextColor;
 import org.bukkit.*;
 import org.bukkit.block.Block;
+import org.bukkit.block.TileState;
+import org.bukkit.block.data.BlockData;
+import org.bukkit.event.inventory.PrepareItemCraftEvent;
+import org.bukkit.inventory.ShapelessRecipe;
 import org.bukkit.command.*;
 import org.bukkit.configuration.file.YamlConfiguration;
+import org.bukkit.entity.ArmorStand;
+import org.bukkit.entity.Display;
+import org.bukkit.entity.Entity;
+import org.bukkit.entity.Hanging;
+import org.bukkit.entity.LivingEntity;
+import org.bukkit.entity.Projectile;
 import org.bukkit.entity.Player;
 import org.bukkit.event.*;
 import org.bukkit.event.block.*;
@@ -30,13 +40,18 @@ import java.util.*;
 
 public class SoulCards extends JavaPlugin implements Listener {
 
-    enum Card { DASH, GRAPPLE, WALL, FROST, PULSE, VANISH }
+    enum Card { DASH, GRAPPLE, WALL, FROST, PULSE, VANISH, STRENGTH, INFERNO, GRAVITY, MIRROR, THIEF, TIME, STORM }
 
     private final Map<UUID, List<Card>> hands = new HashMap<>();
     private final Map<UUID, Integer> selected = new HashMap<>();
     private final Map<String, Long> cooldowns = new HashMap<>();
     private final Map<String, Long> steals = new HashMap<>();
     private final Set<Block> walls = new HashSet<>();
+    private final Map<Block, BlockData> nether = new HashMap<>();
+    private NamespacedKey rerollKey;
+    private final Map<UUID, Deque<Location>> history = new HashMap<>();
+    private final Map<UUID, Long> mirrors = new HashMap<>();
+    private final Map<UUID, Card> borrowed = new HashMap<>();
     private final Random random = new Random();
     private NamespacedKey deckKey;
     private File dataFile;
@@ -46,6 +61,12 @@ public class SoulCards extends JavaPlugin implements Listener {
     public void onEnable() {
         saveDefaultConfig();
         deckKey = new NamespacedKey(this, "deck");
+        rerollKey = new NamespacedKey(this, "reroller");
+        ShapelessRecipe recipe = new ShapelessRecipe(rerollKey, reroller());
+        recipe.addIngredient(Material.ENCHANTED_GOLDEN_APPLE);
+        recipe.addIngredient(Material.OMINOUS_TRIAL_KEY);
+        recipe.addIngredient(Material.NETHER_STAR);
+        getServer().addRecipe(recipe);
         dataFile = new File(getDataFolder(), "data.yml");
         data = YamlConfiguration.loadConfiguration(dataFile);
         for (String id : data.getKeys(false)) {
@@ -55,12 +76,21 @@ public class SoulCards extends JavaPlugin implements Listener {
         }
         getServer().getPluginManager().registerEvents(this, this);
         getServer().getOnlinePlayers().forEach(this::setup);
+        // Remembers roughly the last 5 seconds of positions for TIME
+        getServer().getScheduler().runTaskTimer(this, () -> getServer().getOnlinePlayers().forEach(p -> {
+            if (p.isDead()) return;
+            Deque<Location> trail = history.computeIfAbsent(p.getUniqueId(), id -> new ArrayDeque<>());
+            trail.addLast(p.getLocation());
+            while (trail.size() > 6) trail.removeFirst();
+        }), 0L, 20L);
     }
 
     @Override
     public void onDisable() {
         walls.forEach(b -> b.setType(Material.AIR));
         walls.clear();
+        nether.forEach((b, old) -> b.setBlockData(old, false));
+        nether.clear();
     }
 
     // ---------- data and deck item ----------
@@ -90,8 +120,14 @@ public class SoulCards extends JavaPlugin implements Listener {
     private void setup(Player p) {
         hand(p);
         save();
+        p.discoverRecipe(rerollKey);
         for (ItemStack item : p.getInventory().getContents()) {
-            if (isDeck(item)) return;
+            if (isDeck(item)) {
+                ItemMeta old = item.getItemMeta();
+                old.setItemModel(new NamespacedKey(this, "soul_deck"));
+                item.setItemMeta(old);
+                return;
+            }
         }
         ItemStack deck = new ItemStack(Material.PAPER);
         ItemMeta meta = deck.getItemMeta();
@@ -99,6 +135,7 @@ public class SoulCards extends JavaPlugin implements Listener {
         meta.lore(List.of(Component.text("Right-click: use card"),
                 Component.text("Sneak + right-click: card menu")));
         meta.getPersistentDataContainer().set(deckKey, PersistentDataType.BYTE, (byte) 1);
+        meta.setItemModel(new NamespacedKey(this, "soul_deck"));
         deck.setItemMeta(meta);
         if (!p.getInventory().addItem(deck).isEmpty()) {
             msg(p, "Your inventory is full. Make space and rejoin to get your deck.");
@@ -127,10 +164,15 @@ public class SoulCards extends JavaPlugin implements Listener {
     @EventHandler
     public void onUse(PlayerInteractEvent e) {
         if (e.getHand() != EquipmentSlot.HAND || !e.getAction().isRightClick()) return;
+        if (isReroller(e.getItem())) {
+            e.setCancelled(true);
+            reroll(e.getPlayer(), e.getItem());
+            return;
+        }
         if (!isDeck(e.getItem())) return;
         e.setCancelled(true);
         Player p = e.getPlayer();
-        List<Card> h = hand(p);
+        List<Card> h = usable(p);
         if (h.isEmpty()) {
             msg(p, "You are blank. Kill bare-handed or get a card traded to you.");
             return;
@@ -171,13 +213,20 @@ public class SoulCards extends JavaPlugin implements Listener {
             case FROST -> Material.SNOWBALL;
             case PULSE -> Material.HEART_OF_THE_SEA;
             case VANISH -> Material.ENDER_EYE;
+            case STRENGTH -> Material.BLAZE_POWDER;
+            case INFERNO -> Material.MAGMA_CREAM;
+            case GRAVITY -> Material.ENDER_PEARL;
+            case MIRROR -> Material.GLASS_PANE;
+            case THIEF -> Material.TRIPWIRE_HOOK;
+            case TIME -> Material.CLOCK;
+            case STORM -> Material.LIGHTNING_ROD;
         };
     }
 
     private void openMenu(Player p) {
         Menu menu = new Menu();
-        menu.inventory = getServer().createInventory(menu, 9, Component.text("Your Soul Cards"));
-        List<Card> h = hand(p);
+        menu.inventory = getServer().createInventory(menu, 18, Component.text("Your Soul Cards"));
+        List<Card> h = usable(p);
         for (int i = 0; i < h.size(); i++) {
             Card card = h.get(i);
             long left = cooldowns.getOrDefault(p.getUniqueId() + ":" + card, 0L) - System.currentTimeMillis();
@@ -201,10 +250,10 @@ public class SoulCards extends JavaPlugin implements Listener {
         e.setCancelled(true);
         if (!(e.getWhoClicked() instanceof Player p)) return;
         int slot = e.getRawSlot();
-        if (slot < 0 || slot >= hand(p).size()) return;
+        if (slot < 0 || slot >= usable(p).size()) return;
         selected.put(p.getUniqueId(), slot);
         p.playSound(p, Sound.UI_BUTTON_CLICK, 1f, 1f);
-        p.sendActionBar(Component.text("Selected: " + hand(p).get(slot), NamedTextColor.AQUA));
+        p.sendActionBar(Component.text("Selected: " + usable(p).get(slot), NamedTextColor.AQUA));
         getServer().getScheduler().runTask(this, () -> p.closeInventory());
     }
 
@@ -231,6 +280,13 @@ public class SoulCards extends JavaPlugin implements Listener {
                 w.playSound(at, Sound.ENTITY_GENERIC_EXPLODE, 0.7f, 1.4f);
             }
             case VANISH -> burst(w, at, Particle.LARGE_SMOKE, 40, Sound.ENTITY_ILLUSIONER_MIRROR_MOVE);
+            case STRENGTH -> burst(w, at, Particle.CRIT, 40, Sound.ENTITY_RAVAGER_ROAR);
+            case INFERNO -> burst(w, at, Particle.FLAME, 60, Sound.ITEM_FIRECHARGE_USE);
+            case GRAVITY -> burst(w, at, Particle.PORTAL, 120, Sound.ENTITY_ENDERMAN_TELEPORT);
+            case MIRROR -> burst(w, at, Particle.END_ROD, 30, Sound.BLOCK_AMETHYST_BLOCK_CHIME);
+            case THIEF -> burst(w, at, Particle.SOUL, 30, Sound.ENTITY_ITEM_PICKUP);
+            case TIME -> burst(w, at, Particle.PORTAL, 60, Sound.BLOCK_BEACON_DEACTIVATE);
+            case STORM -> { }
         }
     }
 
@@ -290,8 +346,184 @@ public class SoulCards extends JavaPlugin implements Listener {
                 t.setVelocity(away.normalize().multiply(1.4).setY(0.5));
             });
             case VANISH -> p.addPotionEffect(new PotionEffect(PotionEffectType.INVISIBILITY, 100, 0));
+            case STRENGTH -> p.addPotionEffect(new PotionEffect(PotionEffectType.STRENGTH, 300, 1));
+            case INFERNO -> {
+                p.addPotionEffect(new PotionEffect(PotionEffectType.FIRE_RESISTANCE, 400, 0));
+                netherfy(p);
+            }
+            case MIRROR -> mirrors.put(p.getUniqueId(), System.currentTimeMillis() + 5000);
+            case THIEF -> { return borrow(p); }
+            case TIME -> { return rewind(p); }
+            case STORM -> { return storm(p); }
+            case GRAVITY -> pull(p);
         }
         return true;
+    }
+
+    // Own cards plus any card currently borrowed with THIEF
+    private List<Card> usable(Player p) {
+        List<Card> cards = new ArrayList<>(hand(p));
+        Card extra = borrowed.get(p.getUniqueId());
+        if (extra != null && !cards.contains(extra)) cards.add(extra);
+        return cards;
+    }
+
+    private boolean borrow(Player p) {
+        List<Player> targets = new ArrayList<>(nearby(p));
+        targets.sort(Comparator.comparingDouble(t -> t.getLocation().distanceSquared(p.getLocation())));
+        for (Player target : targets) {
+            List<Card> options = new ArrayList<>(hand(target));
+            options.removeAll(hand(p));
+            options.remove(Card.THIEF);
+            if (options.isEmpty()) continue;
+            Card card = options.get(random.nextInt(options.size()));
+            UUID id = p.getUniqueId();
+            borrowed.put(id, card);
+            // The owner cannot use it while it is borrowed
+            cooldowns.merge(target.getUniqueId() + ":" + card, System.currentTimeMillis() + 30000, Math::max);
+            msg(p, "You borrowed " + card + " for 30 seconds.");
+            msg(target, p.getName() + " borrowed your " + card + " card.");
+            getServer().getScheduler().runTaskLater(this, () -> borrowed.remove(id, card), 600L);
+            return true;
+        }
+        msg(p, "No one within 6 blocks has a card you can borrow.");
+        return false;
+    }
+
+    // Moves only the user back to where they were about 5 seconds ago
+    private boolean rewind(Player p) {
+        Deque<Location> trail = history.get(p.getUniqueId());
+        if (trail == null || trail.isEmpty() || !trail.peekFirst().getWorld().equals(p.getWorld())) {
+            msg(p, "Nowhere to rewind to yet.");
+            return false;
+        }
+        p.leaveVehicle();
+        p.setFallDistance(0);
+        p.teleport(trail.peekFirst());
+        trail.clear();
+        return true;
+    }
+
+    // Lightning without fire: 3 hearts of damage before armour
+    private boolean storm(Player p) {
+        Block target = p.getTargetBlockExact(30);
+        if (target == null) {
+            msg(p, "Nothing in range to strike.");
+            return false;
+        }
+        Location at = target.getLocation().add(0.5, 1, 0.5);
+        p.getWorld().strikeLightningEffect(at);
+        for (Entity t : p.getWorld().getNearbyEntities(at, 3, 3, 3)) {
+            if (t instanceof LivingEntity living && !t.equals(p) && !(t instanceof ArmorStand)) {
+                living.damage(6, p);
+            }
+        }
+        return true;
+    }
+
+    // MIRROR sends the next attack back to the attacker
+    @EventHandler(ignoreCancelled = true)
+    public void onMirrorHit(EntityDamageByEntityEvent e) {
+        if (!(e.getEntity() instanceof Player p)) return;
+        if (mirrors.getOrDefault(p.getUniqueId(), 0L) < System.currentTimeMillis()) return;
+        Entity source = e.getDamager();
+        if (source instanceof Projectile shot && shot.getShooter() instanceof Entity shooter) source = shooter;
+        if (!(source instanceof LivingEntity attacker) || attacker.equals(p)) return;
+        mirrors.remove(p.getUniqueId());
+        double damage = e.getDamage();
+        e.setCancelled(true);
+        getServer().getScheduler().runTask(this, () -> attacker.damage(damage, p));
+        p.playSound(p, Sound.ITEM_SHIELD_BLOCK, 1f, 1.4f);
+    }
+
+    // A death or disconnect wipes the rewind trail
+    @EventHandler
+    public void onQuit(PlayerQuitEvent e) { history.remove(e.getPlayer().getUniqueId()); }
+
+    // Pulls every movable entity within 10 blocks towards the player
+    private void pull(Player p) {
+        for (Entity t : p.getNearbyEntities(10, 10, 10)) {
+            if (t instanceof ArmorStand || t instanceof Hanging || t instanceof Display) continue;
+            if (t instanceof Player other && other.getGameMode() != GameMode.SURVIVAL) continue;
+            Vector in = p.getLocation().toVector().subtract(t.getLocation().toVector());
+            double distance = in.length();
+            if (distance < 1.5) continue;
+            t.setVelocity(in.normalize().multiply(Math.min(1.8, distance * 0.22)).add(new Vector(0, 0.3, 0)));
+        }
+    }
+
+    // Temporarily turns solid blocks within 5 blocks into nether blocks
+    private void netherfy(Player p) {
+        List<Block> changed = new ArrayList<>();
+        Block centre = p.getLocation().getBlock();
+        for (int x = -5; x <= 5; x++) {
+            for (int y = -3; y <= 3; y++) {
+                for (int z = -5; z <= 5; z++) {
+                    if (x * x + y * y + z * z > 30) continue;
+                    Block b = centre.getRelative(x, y, z);
+                    // Leaves chests, spawners, bedrock and other temporary blocks alone
+                    if (!b.getType().isOccluding() || b.getType().getHardness() < 0
+                            || b.getState() instanceof TileState
+                            || walls.contains(b) || nether.containsKey(b)) continue;
+                    nether.put(b, b.getBlockData());
+                    int roll = random.nextInt(10);
+                    b.setType(roll == 0 ? Material.MAGMA_BLOCK
+                            : roll < 3 ? Material.SOUL_SOIL : Material.NETHERRACK, false);
+                    changed.add(b);
+                }
+            }
+        }
+        getServer().getScheduler().runTaskLater(this, () -> changed.forEach(b -> {
+            BlockData old = nether.remove(b);
+            if (old != null) b.setBlockData(old, false);
+        }), 400L);
+    }
+
+    // ---------- reroller ----------
+
+    private ItemStack reroller() {
+        ItemStack item = new ItemStack(Material.POPPED_CHORUS_FRUIT);
+        ItemMeta meta = item.getItemMeta();
+        meta.displayName(Component.text("Soul Reroller", NamedTextColor.GOLD));
+        meta.lore(List.of(Component.text("Right-click to reroll your cards")));
+        meta.getPersistentDataContainer().set(rerollKey, PersistentDataType.BYTE, (byte) 1);
+        meta.setEnchantmentGlintOverride(true);
+        item.setItemMeta(meta);
+        return item;
+    }
+
+    private boolean isReroller(ItemStack item) {
+        return item != null && item.hasItemMeta()
+                && item.getItemMeta().getPersistentDataContainer().has(rerollKey);
+    }
+
+    // Keeps the same number of cards. A blank player gets one back.
+    private void reroll(Player p, ItemStack item) {
+        List<Card> h = hand(p);
+        int count = Math.max(1, h.size());
+        if (count >= Card.values().length) {
+            msg(p, "You already hold every card.");
+            return;
+        }
+        List<Card> old = new ArrayList<>(h);
+        List<Card> all = new ArrayList<>(List.of(Card.values()));
+        do {
+            Collections.shuffle(all);
+        } while (new HashSet<>(all.subList(0, count)).equals(new HashSet<>(old)));
+        h.clear();
+        h.addAll(all.subList(0, count));
+        item.setAmount(item.getAmount() - 1);
+        save();
+        p.playSound(p, Sound.ITEM_TOTEM_USE, 0.6f, 1.4f);
+        msg(p, "Your new cards: " + h);
+    }
+
+    // Stops the deck and reroller being used up in normal recipes
+    @EventHandler
+    public void onCraft(PrepareItemCraftEvent e) {
+        for (ItemStack item : e.getInventory().getMatrix()) {
+            if (isDeck(item) || isReroller(item)) e.getInventory().setResult(null);
+        }
     }
 
     private List<Player> nearby(Player p) {
@@ -304,18 +536,27 @@ public class SoulCards extends JavaPlugin implements Listener {
     // Wall blocks must never drop items
     @EventHandler(ignoreCancelled = true)
     public void onBreak(BlockBreakEvent e) {
-        if (walls.contains(e.getBlock())) e.setCancelled(true);
+        if (walls.contains(e.getBlock()) || nether.containsKey(e.getBlock())) e.setCancelled(true);
     }
 
     @EventHandler(ignoreCancelled = true)
-    public void onBlockBoom(BlockExplodeEvent e) { e.blockList().removeAll(walls); }
+    public void onBlockBoom(BlockExplodeEvent e) {
+        e.blockList().removeIf(b -> walls.contains(b) || nether.containsKey(b));
+    }
 
     @EventHandler(ignoreCancelled = true)
-    public void onEntityBoom(EntityExplodeEvent e) { e.blockList().removeAll(walls); }
+    public void onEntityBoom(EntityExplodeEvent e) {
+        e.blockList().removeIf(b -> walls.contains(b) || nether.containsKey(b));
+    }
 
     @EventHandler(ignoreCancelled = true)
     public void onPush(BlockPistonExtendEvent e) {
-        if (e.getBlocks().stream().anyMatch(walls::contains)) e.setCancelled(true);
+        if (e.getBlocks().stream().anyMatch(b -> walls.contains(b) || nether.containsKey(b))) e.setCancelled(true);
+    }
+
+    @EventHandler(ignoreCancelled = true)
+    public void onPull(BlockPistonRetractEvent e) {
+        if (e.getBlocks().stream().anyMatch(b -> walls.contains(b) || nether.containsKey(b))) e.setCancelled(true);
     }
 
     // ---------- stealing ----------
@@ -324,6 +565,9 @@ public class SoulCards extends JavaPlugin implements Listener {
     public void onDeath(PlayerDeathEvent e) {
         e.getDrops().removeIf(this::isDeck);
         Player victim = e.getPlayer();
+        history.remove(victim.getUniqueId());
+        mirrors.remove(victim.getUniqueId());
+        borrowed.remove(victim.getUniqueId());
         Player killer = victim.getKiller();
         if (killer == null || killer.equals(victim)) return;
 

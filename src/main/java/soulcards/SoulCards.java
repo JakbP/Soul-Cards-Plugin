@@ -49,6 +49,7 @@ public class SoulCards extends JavaPlugin implements Listener {
     private final Set<Block> walls = new HashSet<>();
     private final Map<Block, BlockData> nether = new HashMap<>();
     private NamespacedKey rerollKey;
+    private Rules rules;
     private final Map<UUID, Deque<Location>> history = new HashMap<>();
     private final Map<UUID, Long> mirrors = new HashMap<>();
     private final Map<UUID, Card> borrowed = new HashMap<>();
@@ -75,6 +76,8 @@ public class SoulCards extends JavaPlugin implements Listener {
             hands.put(UUID.fromString(id), hand);
         }
         getServer().getPluginManager().registerEvents(this, this);
+        rules = new Rules(this);
+        getServer().getPluginManager().registerEvents(rules, this);
         getServer().getOnlinePlayers().forEach(this::setup);
         // Remembers roughly the last 5 seconds of positions for TIME
         getServer().getScheduler().runTaskTimer(this, () -> getServer().getOnlinePlayers().forEach(p -> {
@@ -133,7 +136,8 @@ public class SoulCards extends JavaPlugin implements Listener {
         ItemMeta meta = deck.getItemMeta();
         meta.displayName(Component.text("Soul Deck", NamedTextColor.LIGHT_PURPLE));
         meta.lore(List.of(Component.text("Right-click: use card"),
-                Component.text("Sneak + right-click: card menu")));
+                Component.text("Sneak + right-click: card menu"),
+                Component.text("Swap hands key: second ability")));
         meta.getPersistentDataContainer().set(deckKey, PersistentDataType.BYTE, (byte) 1);
         meta.setItemModel(new NamespacedKey(this, "soul_deck"));
         deck.setItemMeta(meta);
@@ -360,6 +364,105 @@ public class SoulCards extends JavaPlugin implements Listener {
         return true;
     }
 
+    // ---------- secondary abilities (swap hands key) ----------
+
+    @EventHandler
+    public void onSwap(PlayerSwapHandItemsEvent e) {
+        Player p = e.getPlayer();
+        if (!isDeck(p.getInventory().getItemInMainHand())) return;
+        e.setCancelled(true);
+        List<Card> h = usable(p);
+        if (h.isEmpty()) return;
+        Card card = h.get(selected.getOrDefault(p.getUniqueId(), 0) % h.size());
+        String key = p.getUniqueId() + ":" + card + ":2";
+        long now = System.currentTimeMillis();
+        long left = cooldowns.getOrDefault(key, 0L) - now;
+        if (left > 0) {
+            p.sendActionBar(Component.text("Second ability ready in " + (left / 1000 + 1) + "s",
+                    NamedTextColor.RED));
+            return;
+        }
+        if (!secondary(p, card)) return;
+        cooldowns.put(key, now + getConfig().getLong("secondary-cooldown") * 1000);
+        burst(p.getWorld(), p.getLocation().add(0, 1, 0), Particle.ENCHANT, 40,
+                Sound.ENTITY_EVOKER_CAST_SPELL);
+        p.sendActionBar(Component.text("Used " + card + " second ability", NamedTextColor.GREEN));
+    }
+
+    private boolean secondary(Player p, Card card) {
+        switch (card) {
+            case DASH -> p.setVelocity(p.getVelocity().setY(1.3));
+            case GRAPPLE -> {
+                Player t = aimed(p);
+                if (t == null) return false;
+                Vector in = p.getLocation().toVector().subtract(t.getLocation().toVector());
+                t.setVelocity(in.normalize().multiply(1.6).setY(0.4));
+            }
+            case WALL -> platform(p);
+            case FROST -> {
+                Player t = aimed(p);
+                if (t == null) return false;
+                t.addPotionEffect(new PotionEffect(PotionEffectType.SLOWNESS, 40, 4));
+                t.setFreezeTicks(t.getMaxFreezeTicks());
+            }
+            case PULSE -> nearby(p).forEach(t -> t.setVelocity(new Vector(0, 1.2, 0)));
+            case VANISH -> {
+                Player t = aimed(p);
+                if (t == null) return false;
+                Location behind = t.getLocation().subtract(t.getLocation().getDirection().setY(0).multiply(1.5));
+                boolean clear = behind.getBlock().isPassable() && behind.clone().add(0, 1, 0).getBlock().isPassable();
+                p.teleport(clear ? behind : t.getLocation());
+            }
+            case STRENGTH -> nearby(p).forEach(t ->
+                    t.addPotionEffect(new PotionEffect(PotionEffectType.WEAKNESS, 120, 0)));
+            case INFERNO -> nearby(p).forEach(t -> t.setFireTicks(100));
+            case GRAVITY -> {
+                for (Entity t : p.getNearbyEntities(10, 10, 10)) {
+                    if (t instanceof ArmorStand || t instanceof Hanging || t instanceof Display) continue;
+                    Vector away = t.getLocation().toVector().subtract(p.getLocation().toVector()).setY(0);
+                    if (away.lengthSquared() < 0.01) away = new Vector(1, 0, 0);
+                    t.setVelocity(away.normalize().multiply(1.4).setY(0.4));
+                }
+            }
+            case MIRROR -> p.addPotionEffect(new PotionEffect(PotionEffectType.RESISTANCE, 120, 0));
+            case THIEF -> {
+                Player t = aimed(p);
+                if (t == null) return false;
+                msg(p, t.getName() + " holds " + hand(t));
+                t.addPotionEffect(new PotionEffect(PotionEffectType.GLOWING, 200, 0));
+            }
+            case TIME -> p.addPotionEffect(new PotionEffect(PotionEffectType.SPEED, 100, 2));
+            case STORM -> nearby(p).forEach(t -> {
+                t.getWorld().strikeLightningEffect(t.getLocation());
+                t.damage(4, p);
+            });
+        }
+        return true;
+    }
+
+    private Player aimed(Player p) {
+        if (p.getTargetEntity(20) instanceof Player t && t.getGameMode() == GameMode.SURVIVAL) return t;
+        msg(p, "Look at a player within 20 blocks.");
+        return null;
+    }
+
+    private void platform(Player p) {
+        List<Block> placed = new ArrayList<>();
+        for (int x = -1; x <= 1; x++) {
+            for (int z = -1; z <= 1; z++) {
+                Block b = p.getLocation().add(x, -1, z).getBlock();
+                if (b.getType().isAir()) {
+                    b.setType(Material.TINTED_GLASS);
+                    placed.add(b);
+                    walls.add(b);
+                }
+            }
+        }
+        getServer().getScheduler().runTaskLater(this, () -> placed.forEach(b -> {
+            if (walls.remove(b)) b.setType(Material.AIR);
+        }), 100L);
+    }
+
     // Own cards plus any card currently borrowed with THIEF
     private List<Card> usable(Player p) {
         List<Card> cards = new ArrayList<>(hand(p));
@@ -568,7 +671,7 @@ public class SoulCards extends JavaPlugin implements Listener {
         history.remove(victim.getUniqueId());
         mirrors.remove(victim.getUniqueId());
         borrowed.remove(victim.getUniqueId());
-        Player killer = victim.getKiller();
+        Player killer = victim.getKiller() != null ? victim.getKiller() : rules.lastAttacker(victim);
         if (killer == null || killer.equals(victim)) return;
 
         List<Card> mine = hand(killer);
@@ -598,6 +701,11 @@ public class SoulCards extends JavaPlugin implements Listener {
 
     @Override
     public boolean onCommand(CommandSender sender, Command command, String label, String[] args) {
+        if (args.length == 2 && args[0].equalsIgnoreCase("resetlimit")) {
+            if (!sender.hasPermission("soulcards.admin")) return false;
+            sender.sendMessage(rules.resetLimit(args[1]) ? "Limit reset." : "That item has no limit.");
+            return true;
+        }
         if (args.length == 2 && args[0].equalsIgnoreCase("reset")) {
             if (!sender.hasPermission("soulcards.admin")) return false;
             Player target = getServer().getPlayerExact(args[1]);

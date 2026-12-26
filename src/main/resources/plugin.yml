@@ -1,0 +1,11 @@
+name: SoulCards
+version: '1.0'
+main: soulcards.SoulCards
+api-version: '1.21.11'
+commands:
+  soul:
+    description: Soul Cards
+    usage: "/soul [give <player> <card> | reset <player>]"
+permissions:
+  soulcards.admin:
+    default: op

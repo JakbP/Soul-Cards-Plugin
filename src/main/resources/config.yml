@@ -1,0 +1,10 @@
+# Cooldowns in seconds
+cooldowns:
+  dash: 8
+  grapple: 12
+  wall: 20
+  frost: 25
+  pulse: 18
+  vanish: 40
+# Minutes before the same killer can take from the same victim again
+steal-cooldown-minutes: 10

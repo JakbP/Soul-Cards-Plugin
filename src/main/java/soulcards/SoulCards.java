@@ -1060,6 +1060,32 @@ public class SoulCards extends JavaPlugin implements Listener {
         msg(p, card + " repaired. It is level " + level(p, card) + " again.");
     }
 
+    private ItemStack singleReroller() {
+        return special(Material.PRISMARINE_CRYSTALS, "Card Swapper",
+                "Right-click and choose one card to reroll", new NamespacedKey(this, "single_reroller"));
+    }
+
+    private void rerollOne(Player p, Card old) {
+        ItemStack item = p.getInventory().getItemInMainHand();
+        List<Card> h = hand(p);
+        if (!has(item, swapKey) || !h.contains(old)) {
+            msg(p, "Hold the Card Swapper and pick one of your own cards.");
+            return;
+        }
+        List<Card> options = new ArrayList<>(List.of(Card.values()));
+        options.removeAll(h);
+        if (options.isEmpty()) {
+            msg(p, "You already hold every card.");
+            return;
+        }
+        Card gained = options.get(random.nextInt(options.size()));
+        h.set(h.indexOf(old), gained);
+        item.setAmount(item.getAmount() - 1);
+        save();
+        p.playSound(p, Sound.ITEM_TOTEM_USE, 0.6f, 1.6f);
+        msg(p, "Swapped " + old + " for " + gained + ".");
+    }
+
     // Stops the deck and reroller being used up in normal recipes
     @EventHandler
     public void onCraft(PrepareItemCraftEvent e) {

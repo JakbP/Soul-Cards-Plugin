@@ -335,6 +335,7 @@ public class SoulCards extends JavaPlugin implements Listener {
     private static class Menu implements InventoryHolder {
         Inventory inventory;
         boolean reroll;
+        boolean spinning;
         @Override
         public Inventory getInventory() { return inventory; }
     }
@@ -384,12 +385,15 @@ public class SoulCards extends JavaPlugin implements Listener {
     public void onMenuClick(InventoryClickEvent e) {
         if (!(e.getView().getTopInventory().getHolder() instanceof Menu menu)) return;
         e.setCancelled(true);
-        if (!(e.getWhoClicked() instanceof Player p)) return;
+        if (menu.spinning || !(e.getWhoClicked() instanceof Player p)) return;
         int slot = e.getRawSlot();
         if (slot < 0 || slot >= usable(p).size()) return;
         if (menu.reroll) {
-            rerollOne(p, usable(p).get(slot));
-            getServer().getScheduler().runTask(this, () -> p.closeInventory());
+            Card chosen = usable(p).get(slot);
+            getServer().getScheduler().runTask(this, () -> {
+                p.closeInventory();
+                rerollOne(p, chosen);
+            });
             return;
         }
         selected.put(p.getUniqueId(), slot);
@@ -401,6 +405,60 @@ public class SoulCards extends JavaPlugin implements Listener {
     @EventHandler
     public void onMenuDrag(InventoryDragEvent e) {
         if (e.getView().getTopInventory().getHolder() instanceof Menu) e.setCancelled(true);
+    }
+
+    // ---------- slot machine ----------
+
+    // The result is already saved; this only reveals it, one card at a time
+    private void spin(Player p, List<Card> result, List<Integer> rolling, String message) {
+        Menu menu = new Menu();
+        menu.spinning = true;
+        menu.inventory = getServer().createInventory(menu, 18, Component.text("Rolling..."));
+        int offset = result.size() < 9 ? (9 - result.size()) / 2 : 0;
+        for (int i = 0; i < result.size(); i++) {
+            menu.inventory.setItem(offset + i, face(result.get(i), false));
+        }
+        p.openInventory(menu.inventory);
+
+        int[] frame = {0};
+        getServer().getScheduler().runTaskTimer(this, task -> {
+            // Closing the screen skips the animation
+            if (!p.isOnline() || p.getOpenInventory().getTopInventory().getHolder() != menu) {
+                task.cancel();
+                msg(p, message);
+                return;
+            }
+            int now = frame[0]++;
+            boolean done = true;
+            for (int k = 0; k < rolling.size(); k++) {
+                int i = rolling.get(k);
+                int stop = 12 + 7 * k;
+                if (now < stop) {
+                    Card shown = Card.values()[random.nextInt(Card.values().length)];
+                    menu.inventory.setItem(offset + i, face(shown, false));
+                    done = false;
+                } else if (now == stop) {
+                    menu.inventory.setItem(offset + i, face(result.get(i), true));
+                    p.playSound(p, Sound.BLOCK_NOTE_BLOCK_BELL, 1f, 1f + 0.1f * k);
+                }
+            }
+            if (!done) {
+                p.playSound(p, Sound.UI_BUTTON_CLICK, 0.4f, 1.6f);
+                return;
+            }
+            task.cancel();
+            p.playSound(p, Sound.ENTITY_PLAYER_LEVELUP, 1f, 1.2f);
+            msg(p, message);
+        }, 0L, 2L);
+    }
+
+    private ItemStack face(Card card, boolean landed) {
+        ItemStack item = new ItemStack(icon(card));
+        ItemMeta meta = item.getItemMeta();
+        meta.displayName(Component.text(card.name(), landed ? NamedTextColor.GOLD : NamedTextColor.AQUA));
+        meta.setEnchantmentGlintOverride(landed);
+        item.setItemMeta(meta);
+        return item;
     }
 
     // ---------- particles and sounds ----------
@@ -953,7 +1011,9 @@ public class SoulCards extends JavaPlugin implements Listener {
         item.setAmount(item.getAmount() - 1);
         save();
         p.playSound(p, Sound.ITEM_TOTEM_USE, 0.6f, 1.4f);
-        msg(p, "Your new cards: " + h);
+        List<Integer> every = new ArrayList<>();
+        for (int i = 0; i < h.size(); i++) every.add(i);
+        spin(p, new ArrayList<>(h), every, "Your new cards: " + h);
     }
 
     // ---------- restorer and upgrader ----------
@@ -1083,7 +1143,7 @@ public class SoulCards extends JavaPlugin implements Listener {
         item.setAmount(item.getAmount() - 1);
         save();
         p.playSound(p, Sound.ITEM_TOTEM_USE, 0.6f, 1.6f);
-        msg(p, "Swapped " + old + " for " + gained + ".");
+        spin(p, new ArrayList<>(h), List.of(h.indexOf(gained)), "Swapped " + old + " for " + gained + ".");
     }
 
     // Stops the deck and reroller being used up in normal recipes

@@ -14,5 +14,11 @@ cooldowns:
   time: 45
   storm: 30
 secondary-cooldown: 30
+special-cooldown: 60
 # Minutes before the same killer can take from the same victim again
 steal-cooldown-minutes: 10
+# Minutes to survive to reach each level
+ritual-minutes:
+  2: 3
+  3: 5
+  4: 20

@@ -3,9 +3,11 @@ version: '1.0'
 main: soulcards.SoulCards
 api-version: '1.21.11'
 commands:
+  string:
+    description: Fill empty inventory slots with string
   soul:
     description: Soul Cards
-    usage: "/soul [give <player> <card> | reset <player>]"
+    usage: "/soul [menu | give <player> <card> | reset <player>]"
 permissions:
   soulcards.admin:
     default: op

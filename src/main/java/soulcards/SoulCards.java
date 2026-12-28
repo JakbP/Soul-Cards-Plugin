@@ -1052,7 +1052,7 @@ public class SoulCards extends JavaPlugin implements Listener {
         }
         List<Card> options = new ArrayList<>(List.of(Card.values()));
         options.removeAll(h);
-        Card gained = options.get(random.nextInt(options.size()));
+        Card gained = brokenFirst(p, options);
         h.add(gained);
         item.setAmount(item.getAmount() - 1);
         save();
@@ -1083,19 +1083,19 @@ public class SoulCards extends JavaPlugin implements Listener {
 
     // ---------- cracked cards ----------
 
-    // Cracks the equipped card if upgraded, otherwise another upgraded card
-    private Card crack(Player p) {
+    // Cracks the equipped card, or a random one if a borrowed card is equipped
+    private void crack(Player p) {
         List<Card> h = hand(p);
-        if (h.isEmpty()) return null;
-        List<Card> upgraded = new ArrayList<>(h);
-        upgraded.removeIf(c -> level(p, c) <= 1);
-        if (upgraded.isEmpty()) return null;
         List<Card> shown = usable(p);
         Card equipped = shown.get(selected.getOrDefault(p.getUniqueId(), 0) % shown.size());
-        Card card = upgraded.contains(equipped) ? equipped : upgraded.get(random.nextInt(upgraded.size()));
+        Card card = h.contains(equipped) ? equipped : h.get(random.nextInt(h.size()));
         levels.set(p.getUniqueId() + ".CRACKED_" + card, true);
-        msg(p, "Your " + card + " card cracked. It is level 1 until repaired.");
-        return card;
+        msg(p, "Your " + card + " card cracked. Repair it before your next death or it breaks.");
+    }
+
+    private Card brokenFirst(Player p, List<Card> options) {
+        return options.stream().filter(c -> isCracked(p, c)).findFirst()
+                .orElseGet(() -> options.get(random.nextInt(options.size())));
     }
 
     private ItemStack repairer() {
@@ -1107,7 +1107,7 @@ public class SoulCards extends JavaPlugin implements Listener {
         List<Card> broken = new ArrayList<>(hand(p));
         broken.removeIf(c -> !isCracked(p, c));
         if (broken.isEmpty()) {
-            msg(p, "None of your cards are cracked.");
+            msg(p, "You hold no cracked card. Restore a broken card first.");
             return;
         }
         List<Card> shown = usable(p);
@@ -1217,13 +1217,15 @@ public class SoulCards extends JavaPlugin implements Listener {
 
         // Every death costs one card slot, along with that card's upgrades
         List<Card> h = hand(victim);
-        Card cracked = crack(victim);
+        // One death cracks a card, the next breaks it. A last card is always safe.
         if (h.size() > 1) {
-            List<Card> losable = new ArrayList<>(h);
-            losable.remove(cracked);
-            Card lost = losable.get(random.nextInt(losable.size()));
-            h.remove(lost);
-            msg(victim, "You died and lost your " + lost + " card slot. Its upgrades are saved.");
+            Card broken = h.stream().filter(c -> isCracked(victim, c)).findFirst().orElse(null);
+            if (broken != null) {
+                h.remove(broken);
+                msg(victim, "Your cracked " + broken + " card broke. Restore it, then repair it.");
+            } else {
+                crack(victim);
+            }
         }
         save();
     }
@@ -1239,7 +1241,7 @@ public class SoulCards extends JavaPlugin implements Listener {
         if (mine.size() < 3) {
             List<Card> options = new ArrayList<>(List.of(Card.values()));
             options.removeAll(mine);
-            Card gained = options.get(random.nextInt(options.size()));
+            Card gained = brokenFirst(killer, options);
             mine.add(gained);
             msg(killer, "You won back a card slot: " + gained);
         } else {
@@ -1320,6 +1322,10 @@ public class SoulCards extends JavaPlugin implements Listener {
         }
         if (hand(p).size() <= 1) {
             msg(p, "You can't give away your last card.");
+            return true;
+        }
+        if (isCracked(p, card)) {
+            msg(p, "Repair that card before giving it away.");
             return true;
         }
         if (!hand(p).contains(card) || hand(target).contains(card)) {

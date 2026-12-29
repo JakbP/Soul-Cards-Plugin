@@ -299,8 +299,12 @@ public class Rules implements Listener {
             p.sendActionBar(Component.text("Mace ready in " + (left / 1000 + 1) + "s", NamedTextColor.RED));
             return;
         }
-        maceReady.put(p.getUniqueId(), now + 30000);
-        p.setCooldown(Material.MACE, 600);
+        maceReady.put(p.getUniqueId(), now + 15000);
+        p.setCooldown(Material.MACE, 300);
+        plugin.vfx.maceHit((LivingEntity) e.getEntity(), p.getFallDistance() > 1.5f);
+        plugin.getServer().getScheduler().runTaskLater(plugin, () -> {
+            if (p.isOnline() && !p.isDead()) plugin.vfx.maceReady(p);
+        }, 300L);
     }
 
     // ---------- combat timer ----------

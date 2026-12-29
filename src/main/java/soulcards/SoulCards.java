@@ -59,6 +59,7 @@ public class SoulCards extends JavaPlugin implements Listener {
     private NamespacedKey swapKey;
     private NamespacedKey repairKey;
     private Rules rules;
+    Vfx vfx;
     private final Map<UUID, Long> hudPause = new HashMap<>();
     private Altars altars;
     private final Map<UUID, Long> lastCrouch = new HashMap<>();
@@ -124,6 +125,7 @@ public class SoulCards extends JavaPlugin implements Listener {
             hands.put(UUID.fromString(id), hand);
         }
         getServer().getPluginManager().registerEvents(this, this);
+        vfx = new Vfx(this);
         rules = new Rules(this);
         getServer().getPluginManager().registerEvents(rules, this);
         altars = new Altars(this);
@@ -327,6 +329,7 @@ public class SoulCards extends JavaPlugin implements Listener {
             cooldowns.put(key, now + cooldownMillis(p, card, "cooldowns." + card.name().toLowerCase()));
             flash(p, Component.text("Used " + card, NamedTextColor.GREEN));
             effects(p, card);
+            vfx.primary(p, card);
         }
     }
 
@@ -608,7 +611,10 @@ public class SoulCards extends JavaPlugin implements Listener {
                     NamedTextColor.RED));
             return;
         }
+        Location from = p.getEyeLocation();
+        Entity target = p.getTargetEntity(20);
         if (!secondary(p, card)) return;
+        vfx.secondary(p, card, from, target);
         startDelay(p);
         cooldowns.put(key, now + cooldownMillis(p, card, "secondary-cooldown"));
         burst(p.getWorld(), p.getLocation().add(0, 1, 0), Particle.ENCHANT, 40,
@@ -697,6 +703,7 @@ public class SoulCards extends JavaPlugin implements Listener {
             return;
         }
         if (!special(p, card)) return;
+        vfx.special(p, card);
         startDelay(p);
         cooldowns.put(key, now + getConfig().getLong("special-cooldown") * 1000);
         burst(p.getWorld(), p.getLocation().add(0, 1, 0), Particle.TOTEM_OF_UNDYING, 80,
@@ -817,7 +824,9 @@ public class SoulCards extends JavaPlugin implements Listener {
         Location centre = target != null ? target.getLocation().add(0.5, 2, 0.5)
                 : p.getEyeLocation().add(p.getLocation().getDirection().multiply(10));
         for (int i = 0; i < 16; i++) {
+            int pulse = i;
             getServer().getScheduler().runTaskLater(this, () -> {
+                vfx.blackHole(centre, pulse);
                 centre.getWorld().spawnParticle(Particle.PORTAL, centre, 80, 0.5, 0.5, 0.5, 1);
                 for (Entity t : centre.getWorld().getNearbyEntities(centre, 8, 8, 8)) {
                     if (t == p || !isTarget(t)) continue;

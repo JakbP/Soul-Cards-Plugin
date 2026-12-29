@@ -576,7 +576,7 @@ public class SoulCards extends JavaPlugin implements Listener {
             case TIME -> { return rewind(p); }
             case STORM -> { return storm(p); }
             case GRAVITY -> pull(p, 10 + 3 * extra);
-            case SPEED -> buff(p, PotionEffectType.SPEED, 100 + 40 * extra, 2);
+            case SPEED -> { return blitz(p, 14 + 2 * extra); }
         }
         return true;
     }
@@ -778,6 +778,7 @@ public class SoulCards extends JavaPlugin implements Listener {
                 buff(p, PotionEffectType.RESISTANCE, 160, 0);
             }
             case STRENGTH -> {
+                buff(p, PotionEffectType.STRENGTH, 160, 2);
                 buff(p, PotionEffectType.SPEED, 160, 1);
                 buff(p, PotionEffectType.RESISTANCE, 160, 0);
                 buff(p, PotionEffectType.REGENERATION, 160, 1);
@@ -817,6 +818,33 @@ public class SoulCards extends JavaPlugin implements Listener {
                 }
             }
         }
+        return true;
+    }
+
+    // SPEED first move: rush to the enemy you are looking at and hit them
+    private boolean blitz(Player p, int range) {
+        if (!(p.getTargetEntity(range) instanceof LivingEntity t) || !isTarget(t)) {
+            msg(p, "Look at a player or mob within " + range + " blocks.");
+            return false;
+        }
+        Location from = p.getLocation();
+        Vector gap = t.getLocation().toVector().subtract(from.toVector());
+        Vector back = gap.clone().setY(0);
+        if (back.lengthSquared() > 0.01) back.normalize().multiply(1.5);
+        Location to = t.getLocation().subtract(back).setDirection(from.getDirection());
+        if (!to.getBlock().isPassable() || !to.clone().add(0, 1, 0).getBlock().isPassable()) {
+            to = t.getLocation().setDirection(from.getDirection());
+        }
+        Particle.DustOptions dust = new Particle.DustOptions(Vfx.colour(Card.SPEED), 1.5f);
+        double length = from.distance(to);
+        Vector line = to.toVector().subtract(from.toVector());
+        for (double d = 0; d < length; d += 0.5) {
+            p.getWorld().spawnParticle(Particle.DUST,
+                    from.clone().add(line.clone().multiply(d / length)).add(0, 1, 0), 4, 0.15, 0.3, 0.15, 0, dust);
+        }
+        p.teleport(to);
+        strike(t, 4, p);
+        t.setVelocity(new Vector(0, 0.6, 0));
         return true;
     }
 
@@ -1003,6 +1031,10 @@ public class SoulCards extends JavaPlugin implements Listener {
 
     private static final double MIN_DAMAGE = 4; // 2 hearts
     private LivingEntity striking;
+
+    boolean isCardHit(Entity target) {
+        return target == striking;
+    }
 
     private void strike(LivingEntity target, double amount, Player source) {
         striking = target;

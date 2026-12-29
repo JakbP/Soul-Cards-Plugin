@@ -292,6 +292,7 @@ public class Rules implements Listener {
         if (!(e.getDamager() instanceof Player p) || !(e.getEntity() instanceof LivingEntity)) return;
         if (e.getCause() != EntityDamageEvent.DamageCause.ENTITY_ATTACK) return;
         if (p.getInventory().getItemInMainHand().getType() != Material.MACE) return;
+        if (plugin.isCardHit(e.getEntity())) return; // card moves are not mace swings
         long now = System.currentTimeMillis();
         long left = maceReady.getOrDefault(p.getUniqueId(), 0L) - now;
         if (left > 0) {
@@ -299,8 +300,8 @@ public class Rules implements Listener {
             p.sendActionBar(Component.text("Mace ready in " + (left / 1000 + 1) + "s", NamedTextColor.RED));
             return;
         }
-        maceReady.put(p.getUniqueId(), now + 30000);
-        p.setCooldown(Material.MACE, 600);
+        maceReady.put(p.getUniqueId(), now + 15000);
+        p.setCooldown(Material.MACE, 300);
     }
 
     // ---------- combat timer ----------

@@ -2,6 +2,7 @@ package soulcards;
 
 import net.kyori.adventure.text.Component;
 import net.kyori.adventure.text.format.NamedTextColor;
+import net.kyori.adventure.text.format.TextColor;
 import org.bukkit.*;
 import org.bukkit.block.Block;
 import org.bukkit.block.TileState;
@@ -45,7 +46,7 @@ public class SoulCards extends JavaPlugin implements Listener {
 
     private static final int MAX_LEVEL = 4;
 
-    enum Card { DASH, GRAPPLE, WALL, FROST, PULSE, VANISH, STRENGTH, INFERNO, GRAVITY, MIRROR, THIEF, TIME, STORM }
+    enum Card { DASH, GRAPPLE, WALL, FROST, PULSE, VANISH, STRENGTH, INFERNO, GRAVITY, MIRROR, THIEF, TIME, STORM, SPEED }
 
     private final Map<UUID, List<Card>> hands = new HashMap<>();
     private final Map<UUID, Integer> selected = new HashMap<>();
@@ -130,6 +131,7 @@ public class SoulCards extends JavaPlugin implements Listener {
         getServer().getPluginManager().registerEvents(altars, this);
         getServer().getScheduler().runTaskTimer(this,
                 () -> getServer().getOnlinePlayers().forEach(this::showHud), 20L, 5L);
+        getServer().getScheduler().runTaskTimer(this, this::passives, 20L, 20L);
         Extras extras = new Extras(this);
         getServer().getPluginManager().registerEvents(extras, this);
         getCommand("string").setExecutor(extras);
@@ -177,9 +179,10 @@ public class SoulCards extends JavaPlugin implements Listener {
         Component gap = Component.text("  |  ", NamedTextColor.DARK_GRAY);
 
         Component line = Component.text(card + (isCracked(p, card) ? " (cracked)" : " Lv" + level),
-                        NamedTextColor.AQUA)
+                        textColour(card))
                 .append(gap).append(timer("1st", key))
-                .append(gap).append(timer("2nd", key + ":2"))
+                .append(gap).append(level >= 2 ? timer("2nd", key + ":2")
+                        : Component.text("2nd Lv2", NamedTextColor.GRAY))
                 .append(gap).append(level >= MAX_LEVEL ? timer("Ult", key + ":3")
                         : Component.text("Ult Lv4", NamedTextColor.GRAY));
         long combat = rules.combatSeconds(p);
@@ -226,6 +229,7 @@ public class SoulCards extends JavaPlugin implements Listener {
             if (isDeck(item)) {
                 ItemMeta old = item.getItemMeta();
                 old.setItemModel(new NamespacedKey(this, "soul_deck"));
+                old.lore(deckLore());
                 item.setItemMeta(old);
                 return;
             }
@@ -233,16 +237,20 @@ public class SoulCards extends JavaPlugin implements Listener {
         ItemStack deck = new ItemStack(Material.PAPER);
         ItemMeta meta = deck.getItemMeta();
         meta.displayName(Component.text("Soul Deck", NamedTextColor.LIGHT_PURPLE));
-        meta.lore(List.of(Component.text("Right-click: use card"),
-                Component.text("Sneak + right-click: card menu"),
-                Component.text("Swap hands key: second ability"),
-                Component.text("Level 4, sneak + swap hands: special move")));
+        meta.lore(deckLore());
         meta.getPersistentDataContainer().set(deckKey, PersistentDataType.BYTE, (byte) 1);
         meta.setItemModel(new NamespacedKey(this, "soul_deck"));
         deck.setItemMeta(meta);
         if (!p.getInventory().addItem(deck).isEmpty()) {
             msg(p, "Your inventory is full. Make space and rejoin to get your deck.");
         }
+    }
+
+    private List<Component> deckLore() {
+        return List.of(Component.text("Right-click: use card"),
+                Component.text("Sneak + right-click: card menu"),
+                Component.text("Level 2, swap hands key: second ability"),
+                Component.text("Level 4, sneak + swap hands: special move"));
     }
 
     private void msg(Player p, String text) {
@@ -325,7 +333,7 @@ public class SoulCards extends JavaPlugin implements Listener {
         if (cast(p, card)) {
             startDelay(p);
             cooldowns.put(key, now + cooldownMillis(p, card, "cooldowns." + card.name().toLowerCase()));
-            flash(p, Component.text("Used " + card, NamedTextColor.GREEN));
+            flash(p, Component.text("Used " + card, textColour(card)));
             effects(p, card);
             Vfx.cast(this, p, card);
         }
@@ -341,7 +349,7 @@ public class SoulCards extends JavaPlugin implements Listener {
         public Inventory getInventory() { return inventory; }
     }
 
-    private Material icon(Card card) {
+    Material icon(Card card) {
         return switch (card) {
             case DASH -> Material.FEATHER;
             case GRAPPLE -> Material.FISHING_ROD;
@@ -356,6 +364,7 @@ public class SoulCards extends JavaPlugin implements Listener {
             case THIEF -> Material.TRIPWIRE_HOOK;
             case TIME -> Material.CLOCK;
             case STORM -> Material.LIGHTNING_ROD;
+            case SPEED -> Material.SUGAR;
         };
     }
 
@@ -370,10 +379,11 @@ public class SoulCards extends JavaPlugin implements Listener {
             long left = cooldowns.getOrDefault(p.getUniqueId() + ":" + card, 0L) - System.currentTimeMillis();
             ItemStack item = new ItemStack(icon(card));
             ItemMeta meta = item.getItemMeta();
-            meta.displayName(Component.text(card.name() + (isCracked(p, card) ? " (CRACKED)" : " (level " + level(p, card) + ")"), NamedTextColor.AQUA));
+            meta.displayName(Component.text(card.name() + (isCracked(p, card) ? " (CRACKED)" : " (level " + level(p, card) + ")"), textColour(card)));
             meta.lore(List.of(left > 0
                     ? Component.text("Ready in " + (left / 1000 + 1) + "s", NamedTextColor.RED)
-                    : Component.text("Ready", NamedTextColor.GREEN)));
+                    : Component.text("Ready", NamedTextColor.GREEN),
+                    Component.text("Passive: " + passiveText(card), NamedTextColor.GRAY)));
             meta.setEnchantmentGlintOverride(i == selected.getOrDefault(p.getUniqueId(), 0) % h.size());
             item.setItemMeta(meta);
             menu.inventory.setItem(i, item);
@@ -399,7 +409,7 @@ public class SoulCards extends JavaPlugin implements Listener {
         }
         selected.put(p.getUniqueId(), slot);
         p.playSound(p, Sound.UI_BUTTON_CLICK, 1f, 1f);
-        flash(p, Component.text("Selected: " + usable(p).get(slot), NamedTextColor.AQUA));
+        flash(p, Component.text("Selected: " + usable(p).get(slot), textColour(usable(p).get(slot))));
         getServer().getScheduler().runTask(this, () -> p.closeInventory());
     }
 
@@ -456,7 +466,7 @@ public class SoulCards extends JavaPlugin implements Listener {
     private ItemStack face(Card card, boolean landed) {
         ItemStack item = new ItemStack(icon(card));
         ItemMeta meta = item.getItemMeta();
-        meta.displayName(Component.text(card.name(), landed ? NamedTextColor.GOLD : NamedTextColor.AQUA));
+        meta.displayName(Component.text(card.name(), textColour(card)));
         meta.setEnchantmentGlintOverride(landed);
         item.setItemMeta(meta);
         return item;
@@ -468,39 +478,48 @@ public class SoulCards extends JavaPlugin implements Listener {
         World w = p.getWorld();
         Location at = p.getLocation().add(0, 1, 0);
         switch (card) {
-            case DASH -> burst(w, at, Particle.CLOUD, 25, Sound.ENTITY_ENDER_DRAGON_FLAP);
-            case GRAPPLE -> burst(w, at, Particle.CRIT, 30, Sound.ENTITY_FISHING_BOBBER_RETRIEVE);
-            case WALL -> burst(w, at, Particle.END_ROD, 25, Sound.BLOCK_GLASS_PLACE);
+            case DASH -> burst(w, at, card, 40, Sound.ENTITY_ENDER_DRAGON_FLAP);
+            case GRAPPLE -> burst(w, at, card, 40, Sound.ENTITY_FISHING_BOBBER_RETRIEVE);
+            case WALL -> burst(w, at, card, 40, Sound.BLOCK_GLASS_PLACE);
             case FROST -> {
-                ring(w, at, Particle.SNOWFLAKE);
+                ring(w, at, card);
                 w.playSound(at, Sound.BLOCK_GLASS_BREAK, 1f, 0.6f);
             }
             case PULSE -> {
-                ring(w, at, Particle.END_ROD);
+                ring(w, at, card);
                 w.playSound(at, Sound.ENTITY_GENERIC_EXPLODE, 0.7f, 1.4f);
             }
-            case VANISH -> burst(w, at, Particle.LARGE_SMOKE, 40, Sound.ENTITY_ILLUSIONER_MIRROR_MOVE);
-            case STRENGTH -> burst(w, at, Particle.CRIT, 40, Sound.ENTITY_RAVAGER_ROAR);
-            case INFERNO -> burst(w, at, Particle.FLAME, 60, Sound.ITEM_FIRECHARGE_USE);
-            case GRAVITY -> burst(w, at, Particle.PORTAL, 120, Sound.ENTITY_ENDERMAN_TELEPORT);
-            case MIRROR -> burst(w, at, Particle.END_ROD, 30, Sound.BLOCK_AMETHYST_BLOCK_CHIME);
-            case THIEF -> burst(w, at, Particle.SOUL, 30, Sound.ENTITY_ITEM_PICKUP);
-            case TIME -> burst(w, at, Particle.PORTAL, 60, Sound.BLOCK_BEACON_DEACTIVATE);
-            case STORM -> { }
+            case VANISH -> burst(w, at, card, 60, Sound.ENTITY_ILLUSIONER_MIRROR_MOVE);
+            case STRENGTH -> burst(w, at, card, 60, Sound.ENTITY_RAVAGER_ROAR);
+            case INFERNO -> burst(w, at, card, 80, Sound.ITEM_FIRECHARGE_USE);
+            case GRAVITY -> burst(w, at, card, 120, Sound.ENTITY_ENDERMAN_TELEPORT);
+            case MIRROR -> burst(w, at, card, 40, Sound.BLOCK_AMETHYST_BLOCK_CHIME);
+            case THIEF -> burst(w, at, card, 40, Sound.ENTITY_ITEM_PICKUP);
+            case TIME -> burst(w, at, card, 60, Sound.BLOCK_BEACON_DEACTIVATE);
+            case SPEED -> burst(w, at, card, 60, Sound.ENTITY_BREEZE_WIND_BURST);
+            case STORM -> burst(w, at, card, 60, Sound.ENTITY_LIGHTNING_BOLT_THUNDER);
         }
     }
 
-    private void burst(World w, Location at, Particle particle, int count, Sound sound) {
-        w.spawnParticle(particle, at, count, 0.4, 0.6, 0.4, 0.05);
+    private void burst(World w, Location at, Card card, int count, Sound sound) {
+        w.spawnParticle(Particle.DUST, at, count, 0.4, 0.6, 0.4, 0,
+                new Particle.DustOptions(Vfx.colour(card), 1.5f));
         w.playSound(at, sound, 1f, 1f);
     }
 
     // Circle matching the 6 block ability radius
-    private void ring(World w, Location centre, Particle particle) {
+    private void ring(World w, Location centre, Card card) {
+        Particle.DustOptions dust = new Particle.DustOptions(Vfx.colour(card), 1.5f);
         for (int degrees = 0; degrees < 360; degrees += 8) {
             double r = Math.toRadians(degrees);
-            w.spawnParticle(particle, centre.clone().add(Math.cos(r) * 6, 0, Math.sin(r) * 6), 2, 0, 0, 0, 0);
+            w.spawnParticle(Particle.DUST, centre.clone().add(Math.cos(r) * 6, 0, Math.sin(r) * 6),
+                    2, 0, 0, 0, 0, dust);
         }
+    }
+
+    private TextColor textColour(Card card) {
+        // VANISH's smoke grey is too dark to read
+        return TextColor.color(card == Card.VANISH ? 0x9A9AAD : Vfx.colour(card).asRGB());
     }
 
     private boolean cast(Player p, Card card) {
@@ -549,7 +568,7 @@ public class SoulCards extends JavaPlugin implements Listener {
             case VANISH -> p.addPotionEffect(new PotionEffect(PotionEffectType.INVISIBILITY, 100 + 60 * extra, 0));
             case STRENGTH -> p.addPotionEffect(new PotionEffect(PotionEffectType.STRENGTH, 300 + 100 * extra / 3, 1));
             case INFERNO -> {
-                p.addPotionEffect(new PotionEffect(PotionEffectType.FIRE_RESISTANCE, 400 + 100 * extra, 0));
+                flameLance(p, extra);
                 netherfy(p);
             }
             case MIRROR -> mirrors.put(p.getUniqueId(), System.currentTimeMillis() + 5000 + 2000L * extra);
@@ -557,6 +576,7 @@ public class SoulCards extends JavaPlugin implements Listener {
             case TIME -> { return rewind(p); }
             case STORM -> { return storm(p); }
             case GRAVITY -> pull(p, 10 + 3 * extra);
+            case SPEED -> buff(p, PotionEffectType.SPEED, 100 + 40 * extra, 2);
         }
         return true;
     }
@@ -571,6 +591,10 @@ public class SoulCards extends JavaPlugin implements Listener {
         List<Card> h = usable(p);
         if (h.isEmpty()) return;
         Card card = h.get(selected.getOrDefault(p.getUniqueId(), 0) % h.size());
+        if (level(p, card) < 2) {
+            flash(p, Component.text("Second ability unlocks at level 2", NamedTextColor.RED));
+            return;
+        }
         if (isSilenced(p)) return;
         rules.endProtectionIfNearPlayers(p);
         if (p.isSneaking() && level(p, card) >= MAX_LEVEL) {
@@ -595,9 +619,15 @@ public class SoulCards extends JavaPlugin implements Listener {
         if (previous == null || now - previous > 600) return;
         lastCrouch.remove(p.getUniqueId());
         List<Card> h = usable(p);
-        if (h.isEmpty() || isSilenced(p)) return;
+        if (h.isEmpty()) return;
+        Card card = h.get(selected.getOrDefault(p.getUniqueId(), 0) % h.size());
+        if (level(p, card) < 2) {
+            flash(p, Component.text("Second ability unlocks at level 2", NamedTextColor.RED));
+            return;
+        }
+        if (isSilenced(p)) return;
         rules.endProtectionIfNearPlayers(p);
-        useSecondary(p, h.get(selected.getOrDefault(p.getUniqueId(), 0) % h.size()));
+        useSecondary(p, card);
     }
 
     private void useSecondary(Player p, Card card) {
@@ -612,9 +642,9 @@ public class SoulCards extends JavaPlugin implements Listener {
         if (!secondary(p, card)) return;
         startDelay(p);
         cooldowns.put(key, now + cooldownMillis(p, card, "secondary-cooldown"));
-        burst(p.getWorld(), p.getLocation().add(0, 1, 0), Particle.ENCHANT, 40,
-                Sound.ENTITY_EVOKER_CAST_SPELL);
-        flash(p, Component.text("Used " + card + " second ability", NamedTextColor.GREEN));
+        burst(p.getWorld(), p.getLocation().add(0, 1, 0), card, 40, Sound.ENTITY_EVOKER_CAST_SPELL);
+        Vfx.spiral(this, p, card);
+        flash(p, Component.text("Used " + card + " second ability", textColour(card)));
     }
 
     private boolean secondary(Player p, Card card) {
@@ -643,7 +673,10 @@ public class SoulCards extends JavaPlugin implements Listener {
             }
             case STRENGTH -> nearby(p).forEach(t ->
                     t.addPotionEffect(new PotionEffect(PotionEffectType.WEAKNESS, 120, 0)));
-            case INFERNO -> nearby(p).forEach(t -> t.setFireTicks(100));
+            case INFERNO -> nearby(p).forEach(t -> {
+                strike(t, 4, p);
+                t.setFireTicks(100);
+            });
             case GRAVITY -> {
                 for (Entity t : p.getNearbyEntities(10, 10, 10)) {
                     if (t instanceof ArmorStand || t instanceof Hanging || t instanceof Display
@@ -661,9 +694,13 @@ public class SoulCards extends JavaPlugin implements Listener {
                 t.addPotionEffect(new PotionEffect(PotionEffectType.GLOWING, 200, 0));
             }
             case TIME -> p.addPotionEffect(new PotionEffect(PotionEffectType.SPEED, 100, 2));
+            case SPEED -> {
+                buff(p, PotionEffectType.JUMP_BOOST, 160, 1);
+                buff(p, PotionEffectType.HASTE, 160, 1);
+            }
             case STORM -> nearby(p).forEach(t -> {
                 t.getWorld().strikeLightningEffect(t.getLocation());
-                t.damage(4, p);
+                strike(t, 4, p);
             });
         }
         return true;
@@ -700,9 +737,9 @@ public class SoulCards extends JavaPlugin implements Listener {
         if (!special(p, card)) return;
         startDelay(p);
         cooldowns.put(key, now + getConfig().getLong("special-cooldown") * 1000);
-        burst(p.getWorld(), p.getLocation().add(0, 1, 0), Particle.TOTEM_OF_UNDYING, 80,
-                Sound.ENTITY_WITHER_SPAWN);
-        flash(p, Component.text("SPECIAL: " + card, NamedTextColor.GOLD));
+        burst(p.getWorld(), p.getLocation().add(0, 1, 0), card, 100, Sound.ENTITY_WITHER_SPAWN);
+        Vfx.special(this, p, card);
+        flash(p, Component.text("SPECIAL: " + card, textColour(card)));
     }
 
     private boolean special(Player p, Card card) {
@@ -716,7 +753,7 @@ public class SoulCards extends JavaPlugin implements Listener {
                         if (t != p && isTarget(t)) path.add((LivingEntity) t);
                     }
                 }
-                path.forEach(t -> t.damage(6, p));
+                path.forEach(t -> strike(t, 6, p));
                 p.setVelocity(look.clone().multiply(2.8));
             }
             case GRAPPLE -> within(p, 12).forEach(t -> t.setVelocity(p.getLocation().toVector()
@@ -729,10 +766,10 @@ public class SoulCards extends JavaPlugin implements Listener {
             case FROST -> within(p, 10).forEach(t -> {
                 t.addPotionEffect(new PotionEffect(PotionEffectType.SLOWNESS, 100, 4));
                 t.setFreezeTicks(t.getMaxFreezeTicks());
-                t.damage(4, p);
+                strike(t, 4, p);
             });
             case PULSE -> within(p, 7).forEach(t -> {
-                t.damage(8, p);
+                strike(t, 8, p);
                 t.setVelocity(new Vector(0, 1.4, 0));
             });
             case VANISH -> {
@@ -746,11 +783,12 @@ public class SoulCards extends JavaPlugin implements Listener {
                 buff(p, PotionEffectType.REGENERATION, 160, 1);
             }
             case INFERNO -> within(p, 8).forEach(t -> {
-                t.damage(6, p);
+                strike(t, 6, p);
                 t.setFireTicks(160);
                 t.setVelocity(new Vector(0, 0.8, 0));
             });
             case GRAVITY -> blackHole(p);
+            case SPEED -> overdrive(p);
             case MIRROR -> buff(p, PotionEffectType.ABSORPTION, 200, 3);
             case THIEF -> {
                 LivingEntity t = aimed(p);
@@ -773,13 +811,219 @@ public class SoulCards extends JavaPlugin implements Listener {
                         if (!p.isOnline() || p.isDead()) return;
                         within(p, 10).forEach(t -> {
                             t.getWorld().strikeLightningEffect(t.getLocation());
-                            t.damage(5, p);
+                            strike(t, 5, p);
                         });
                     }, wave * 20L);
                 }
             }
         }
         return true;
+    }
+
+    // SPEED ultimate: Speed IV for 10s, and anyone you run past is hit once
+    private void overdrive(Player p) {
+        buff(p, PotionEffectType.SPEED, 200, 3);
+        Set<LivingEntity> hit = new HashSet<>();
+        int[] step = {0};
+        getServer().getScheduler().runTaskTimer(this, task -> {
+            if (step[0]++ >= 100 || !p.isOnline() || p.isDead()) {
+                task.cancel();
+                return;
+            }
+            p.getWorld().spawnParticle(Particle.DUST, p.getLocation().add(0, 0.8, 0), 10, 0.25, 0.5, 0.25, 0,
+                    new Particle.DustOptions(Vfx.colour(Card.SPEED), 1.5f));
+            for (LivingEntity t : within(p, 2)) {
+                if (!hit.add(t)) continue;
+                strike(t, 4, p);
+                buff(t, PotionEffectType.SLOWNESS, 60, 1);
+                p.getWorld().playSound(t.getLocation(), Sound.ENTITY_PLAYER_ATTACK_SWEEP, 1f, 1.5f);
+            }
+        }, 0L, 2L);
+    }
+
+    // ---------- passives (from the equipped card) ----------
+
+    private Card equipped(Player p) {
+        List<Card> h = usable(p);
+        return h.isEmpty() ? null : h.get(selected.getOrDefault(p.getUniqueId(), 0) % h.size());
+    }
+
+    private String passiveText(Card card) {
+        return switch (card) {
+            case DASH -> "15% chance to dodge a melee hit";
+            case GRAPPLE -> "No fall damage";
+            case WALL -> "25% less projectile damage";
+            case FROST -> "Water freezes under your feet";
+            case PULSE -> "Water Breathing";
+            case VANISH -> "Mobs ignore you while sneaking";
+            case STRENGTH -> "+1 melee damage";
+            case INFERNO -> "Fire Resistance";
+            case GRAVITY -> "Slow Falling while sneaking";
+            case MIRROR -> "Attackers take half a heart back";
+            case THIEF -> "Night Vision";
+            case TIME -> "Haste I";
+            case STORM -> "Every 5th melee hit does +1 heart";
+            case SPEED -> "Sprint without being hit to build up to Speed III";
+        };
+    }
+
+    private void passives() {
+        for (Player p : getServer().getOnlinePlayers()) {
+            Card card = p.isDead() ? null : equipped(p);
+            if (card != Card.SPEED || !p.isSprinting()) running.remove(p.getUniqueId());
+            if (card == null) continue;
+            switch (card) {
+                case PULSE -> passive(p, PotionEffectType.WATER_BREATHING, 40);
+                case INFERNO -> passive(p, PotionEffectType.FIRE_RESISTANCE, 40);
+                case GRAVITY -> {
+                    if (p.isSneaking()) passive(p, PotionEffectType.SLOW_FALLING, 30);
+                }
+                case THIEF -> passive(p, PotionEffectType.NIGHT_VISION, 300);
+                case TIME -> passive(p, PotionEffectType.HASTE, 40);
+                case SPEED -> momentum(p);
+                default -> { }
+            }
+        }
+    }
+
+    private void passive(Player p, PotionEffectType type, int ticks) {
+        p.addPotionEffect(new PotionEffect(type, ticks, 0, true, false, true));
+    }
+
+    private final Map<UUID, Integer> stormHits = new HashMap<>();
+
+    @EventHandler(ignoreCancelled = true)
+    public void onPassiveDamage(EntityDamageEvent e) {
+        if (!(e.getEntity() instanceof Player p)) return;
+        Card card = equipped(p);
+        if (card == Card.GRAPPLE && e.getCause() == EntityDamageEvent.DamageCause.FALL) e.setCancelled(true);
+        if (card == Card.WALL && e.getCause() == EntityDamageEvent.DamageCause.PROJECTILE) {
+            e.setDamage(e.getDamage() * 0.75);
+        }
+    }
+
+    @EventHandler(ignoreCancelled = true, priority = EventPriority.HIGH)
+    public void onPassiveMelee(EntityDamageByEntityEvent e) {
+        if (e.getCause() != EntityDamageEvent.DamageCause.ENTITY_ATTACK) return;
+        if (!(e.getDamager() instanceof LivingEntity attacker)) return;
+        if (e.getEntity() == striking) return; // card moves are not melee hits
+        if (e.getEntity() instanceof Player dodger && equipped(dodger) == Card.DASH && random.nextInt(100) < 15) {
+            e.setCancelled(true);
+            burst(dodger.getWorld(), dodger.getLocation().add(0, 1, 0), Card.DASH, 20,
+                    Sound.ENTITY_PLAYER_ATTACK_NODAMAGE);
+            flash(dodger, Component.text("Dodged!", textColour(Card.DASH)));
+            return;
+        }
+        if (attacker instanceof Player p) {
+            Card card = equipped(p);
+            if (card == Card.STRENGTH) e.setDamage(e.getDamage() + 1);
+            if (card == Card.STORM && stormHits.merge(p.getUniqueId(), 1, Integer::sum) % 5 == 0) {
+                e.setDamage(e.getDamage() + 2);
+                e.getEntity().getWorld().strikeLightningEffect(e.getEntity().getLocation());
+            }
+        }
+        if (e.getEntity() instanceof Player victim) {
+            Card card = equipped(victim);
+            if (card == Card.MIRROR) getServer().getScheduler().runTask(this, () -> attacker.damage(1));
+        }
+    }
+
+    // SPEED: seconds spent sprinting without being hit
+    private final Map<UUID, Integer> running = new HashMap<>();
+
+    // Speed I after 3 seconds, II after 8, III after 15
+    private void momentum(Player p) {
+        if (!p.isSprinting()) return;
+        int seconds = running.merge(p.getUniqueId(), 1, Integer::sum);
+        if (seconds < 3) return;
+        int amplifier = seconds >= 15 ? 2 : seconds >= 8 ? 1 : 0;
+        p.addPotionEffect(new PotionEffect(PotionEffectType.SPEED, 40, amplifier, true, false, true));
+        if (seconds == 3 || seconds == 8 || seconds == 15) {
+            flash(p, Component.text("Momentum " + "I".repeat(amplifier + 1), textColour(Card.SPEED)));
+            p.playSound(p, Sound.BLOCK_NOTE_BLOCK_BELL, 0.6f, 1f + 0.4f * amplifier);
+        }
+    }
+
+    // Any hit from a player or mob resets the build-up
+    @EventHandler(ignoreCancelled = true, priority = EventPriority.MONITOR)
+    public void onMomentumLost(EntityDamageByEntityEvent e) {
+        if (!(e.getEntity() instanceof Player p) || running.remove(p.getUniqueId()) == null) return;
+        PotionEffect speed = p.getPotionEffect(PotionEffectType.SPEED);
+        // Only removes the passive's own effect, not speed from a move or potion
+        if (speed != null && speed.isAmbient() && !speed.hasParticles()) {
+            p.removePotionEffect(PotionEffectType.SPEED);
+        }
+    }
+
+    // FROST: water freezes into melting ice around your feet
+    @EventHandler(ignoreCancelled = true)
+    public void onFrostWalk(PlayerMoveEvent e) {
+        Player p = e.getPlayer();
+        if (!e.hasChangedBlock() || p.isInWater() || p.isFlying() || p.isGliding()
+                || p.isInsideVehicle() || equipped(p) != Card.FROST) return;
+        Block below = e.getTo().getBlock().getRelative(0, -1, 0);
+        for (int x = -2; x <= 2; x++) {
+            for (int z = -2; z <= 2; z++) {
+                if (x * x + z * z > 5) continue;
+                Block b = below.getRelative(x, 0, z);
+                if (b.getType() == Material.WATER && b.getRelative(0, 1, 0).getType().isAir()
+                        && b.getBlockData() instanceof org.bukkit.block.data.Levelled water
+                        && water.getLevel() == 0) {
+                    b.setType(Material.FROSTED_ICE);
+                }
+            }
+        }
+    }
+
+    // INFERNO: a jet of fire that burns everything in a line, stopped by walls
+    private void flameLance(Player p, int extra) {
+        Vector look = p.getEyeLocation().getDirection();
+        Particle.DustOptions dust = new Particle.DustOptions(Vfx.colour(Card.INFERNO), 1.8f);
+        Set<LivingEntity> hit = new HashSet<>();
+        for (int i = 1; i <= 12 + 2 * extra; i++) {
+            Location point = p.getEyeLocation().add(look.clone().multiply(i));
+            if (!point.getBlock().isPassable()) break;
+            p.getWorld().spawnParticle(Particle.DUST, point, 12, 0.3, 0.3, 0.3, 0, dust);
+            p.getWorld().spawnParticle(Particle.FLAME, point, 4, 0.2, 0.2, 0.2, 0.02);
+            for (Entity t : p.getWorld().getNearbyEntities(point, 1.2, 1.2, 1.2)) {
+                if (t != p && isTarget(t) && hit.add((LivingEntity) t)) {
+                    strike((LivingEntity) t, 5 + extra, p);
+                    t.setFireTicks(80);
+                }
+            }
+        }
+    }
+
+    @EventHandler(ignoreCancelled = true)
+    public void onMobTarget(EntityTargetLivingEntityEvent e) {
+        if (e.getTarget() instanceof Player p && p.isSneaking() && equipped(p) == Card.VANISH) e.setCancelled(true);
+    }
+
+    // ---------- card damage ----------
+
+    private static final double MIN_DAMAGE = 4; // 2 hearts
+    private LivingEntity striking;
+
+    private void strike(LivingEntity target, double amount, Player source) {
+        striking = target;
+        target.setNoDamageTicks(0); // a recent hit must not swallow this one
+        target.damage(amount, source);
+        striking = null;
+    }
+
+    // Raises the raw damage until at least 2 hearts get through armour and enchantments
+    @SuppressWarnings("deprecation")
+    @EventHandler(ignoreCancelled = true, priority = EventPriority.HIGHEST)
+    public void onCardDamage(EntityDamageByEntityEvent e) {
+        if (e.getEntity() != striking) return;
+        striking = null;
+        // A raised shield still blocks
+        if (e.getDamage(EntityDamageEvent.DamageModifier.BLOCKING) < 0) return;
+        // Absorption hearts count towards the 2 hearts
+        while (e.getFinalDamage() - e.getDamage(EntityDamageEvent.DamageModifier.ABSORPTION) < MIN_DAMAGE
+                && e.getDamage() < 100) {
+            e.setDamage(e.getDamage() + 0.5);
+        }
     }
 
     private void buff(LivingEntity t, PotionEffectType type, int ticks, int amplifier) {
@@ -819,7 +1063,8 @@ public class SoulCards extends JavaPlugin implements Listener {
                 : p.getEyeLocation().add(p.getLocation().getDirection().multiply(10));
         for (int i = 0; i < 16; i++) {
             getServer().getScheduler().runTaskLater(this, () -> {
-                centre.getWorld().spawnParticle(Particle.PORTAL, centre, 80, 0.5, 0.5, 0.5, 1);
+                centre.getWorld().spawnParticle(Particle.DUST, centre, 80, 0.8, 0.8, 0.8, 0,
+                        new Particle.DustOptions(Vfx.colour(Card.GRAVITY), 1.8f));
                 for (Entity t : centre.getWorld().getNearbyEntities(centre, 8, 8, 8)) {
                     if (t == p || !isTarget(t)) continue;
                     Vector in = centre.toVector().subtract(t.getLocation().toVector());
@@ -911,7 +1156,7 @@ public class SoulCards extends JavaPlugin implements Listener {
         p.getWorld().strikeLightningEffect(at);
         for (Entity t : p.getWorld().getNearbyEntities(at, 3, 3, 3)) {
             if (t instanceof LivingEntity living && !t.equals(p) && isTarget(t)) {
-                living.damage(6 + 2 * (level(p, Card.STORM) - 1), p);
+                strike(living, 6 + 2 * (level(p, Card.STORM) - 1), p);
             }
         }
         return true;

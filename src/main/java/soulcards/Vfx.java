@@ -2,11 +2,17 @@ package soulcards;
 
 import org.bukkit.Color;
 import org.bukkit.Location;
+import org.bukkit.Material;
 import org.bukkit.Particle;
+import org.bukkit.Sound;
 import org.bukkit.block.Block;
+import org.bukkit.entity.Display;
+import org.bukkit.entity.ItemDisplay;
 import org.bukkit.entity.Player;
+import org.bukkit.inventory.ItemStack;
 import org.bukkit.util.Vector;
 
+import java.util.function.BooleanSupplier;
 import java.util.function.IntConsumer;
 
 // Coloured, shaped particle effects for the cards
@@ -29,6 +35,7 @@ final class Vfx {
             case THIEF -> Color.fromRGB(60, 160, 70);
             case TIME -> Color.fromRGB(245, 200, 60);
             case STORM -> Color.fromRGB(255, 250, 120);
+            case SPEED -> Color.fromRGB(170, 255, 0);
         };
     }
 
@@ -99,8 +106,9 @@ final class Vfx {
                     dot(centre.clone().add(Math.cos(angle) * r, 0, Math.sin(angle) * r), colour);
                 }
             });
-            case STRENGTH, INFERNO -> animate(plugin, p, 15, step -> p.getWorld().spawnParticle(
-                    Particle.FLAME, p.getLocation().add(0, 0.2, 0), 4, 0.4, 0.1, 0.4, 0.02));
+            case STRENGTH, INFERNO, SPEED -> animate(plugin, p, 15, step -> p.getWorld().spawnParticle(
+                    Particle.DUST, p.getLocation().add(0, 0.2, 0), 8, 0.4, 0.1, 0.4, 0,
+                    new Particle.DustOptions(colour, 1.4f)));
             default -> ring(p.getLocation().add(0, 0.2, 0), 1.5, colour);
         }
     }
@@ -111,6 +119,88 @@ final class Vfx {
         Location centre = p.getLocation().add(0, 0.2, 0);
         spiral(plugin, p, card);
         animate(plugin, p, 8, step -> ring(centre, 1 + step, colour));
+    }
+
+    // Lightning when the ritual starts, then orbiting rings until it ends
+    static void ritual(SoulCards plugin, Player p, SoulCards.Card card, Location altar,
+                       BooleanSupplier running) {
+        Color colour = colour(card);
+        altar.getWorld().strikeLightningEffect(altar); // visual only, no damage
+        int[] step = {0};
+        plugin.getServer().getScheduler().runTaskTimer(plugin, task -> {
+            if (!running.getAsBoolean() || !p.isOnline() || p.isDead()) {
+                task.cancel();
+                return;
+            }
+            int now = step[0]++;
+            ring(p.getLocation().add(0, 0.1, 0), 1.8, colour);
+            // A ring that sweeps up and down the player
+            ring(p.getLocation().add(0, 1.1 + Math.sin(now * 0.15), 0), 0.9, colour);
+            for (int orb = 0; orb < 3; orb++) {
+                double angle = now * 0.25 + orb * Math.PI * 2 / 3;
+                p.getWorld().spawnParticle(Particle.DUST,
+                        p.getLocation().add(Math.cos(angle) * 1.8, 1.2, Math.sin(angle) * 1.8),
+                        1, 0, 0, 0, 0, new Particle.DustOptions(colour, 2f));
+            }
+            if (now % 10 == 0) {
+                p.getWorld().playSound(p.getLocation(), Sound.BLOCK_BEACON_AMBIENT, 1.5f, 1.4f);
+            }
+        }, 0L, 2L);
+    }
+
+    // Finale: the card rises and spins inside a helix, then explodes into shockwaves
+    static void upgraded(SoulCards plugin, Player p, SoulCards.Card card, Material icon) {
+        Color colour = colour(card);
+        ItemDisplay floating = p.getWorld().spawn(above(p, 1), ItemDisplay.class, d -> {
+            d.setItemStack(new ItemStack(icon));
+            d.setBillboard(Display.Billboard.FIXED);
+            d.setBrightness(new Display.Brightness(15, 15));
+            d.setGlowing(true);
+            d.setGlowColorOverride(colour);
+            d.setTeleportDuration(2);
+            d.setPersistent(false);
+        });
+        int[] step = {0};
+        plugin.getServer().getScheduler().runTaskTimer(plugin, task -> {
+            int now = step[0]++;
+            if (now >= 45 || !p.isOnline() || p.isDead()) {
+                floating.remove();
+                task.cancel();
+                return;
+            }
+            if (now < 30) { // charge up
+                Location spot = above(p, 1 + now * 0.07);
+                spot.setYaw(now * 36f);
+                floating.teleport(spot);
+                for (int strand = 0; strand < 3; strand++) {
+                    double angle = now * 0.5 + strand * Math.PI * 2 / 3;
+                    double radius = 2 - now * 0.05;
+                    dot(p.getLocation().add(Math.cos(angle) * radius, now * 0.12,
+                            Math.sin(angle) * radius), colour);
+                }
+                p.getWorld().playSound(p.getLocation(), Sound.BLOCK_NOTE_BLOCK_CHIME,
+                        1f, 0.5f + now * 0.05f);
+                return;
+            }
+            if (now == 30) { // blast
+                floating.remove();
+                p.getWorld().strikeLightningEffect(p.getLocation());
+                p.getWorld().spawnParticle(Particle.EXPLOSION_EMITTER, above(p, 2), 1);
+                p.getWorld().spawnParticle(Particle.DUST, above(p, 1.5),
+                        250, 1.5, 1.5, 1.5, 0, new Particle.DustOptions(colour, 2f));
+                p.getWorld().playSound(p.getLocation(), Sound.ITEM_TOTEM_USE, 1.5f, 1f);
+            }
+            double radius = 1 + (now - 30) * 0.6;
+            ring(p.getLocation().add(0, 0.2, 0), radius, colour);
+            ring(p.getLocation().add(0, 1.2, 0), radius * 0.7, colour);
+        }, 0L, 2L);
+    }
+
+    private static Location above(Player p, double height) {
+        Location at = p.getLocation().add(0, height, 0);
+        at.setYaw(0);
+        at.setPitch(0);
+        return at;
     }
 
     // Tall beam, visible from far away, over someone performing a ritual

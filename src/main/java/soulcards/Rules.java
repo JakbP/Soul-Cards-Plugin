@@ -214,20 +214,20 @@ public class Rules implements Listener {
         if (!totemUsed.add(p.getUniqueId())) e.setCancelled(true);
     }
 
-    // ---------- ender pearls and elytra in combat ----------
+    // ---------- ender pearls (always off) and elytra in combat ----------
 
     @EventHandler(ignoreCancelled = true)
     public void onThrow(PlayerLaunchProjectileEvent e) {
-        if (e.getProjectile() instanceof EnderPearl && fighting(e.getPlayer())) {
+        if (e.getProjectile() instanceof EnderPearl) {
             e.setCancelled(true);
-            e.getPlayer().sendMessage(Component.text("No ender pearls in combat.", NamedTextColor.RED));
+            e.getPlayer().sendMessage(Component.text("Ender pearls are disabled.", NamedTextColor.RED));
         }
     }
 
-    // Stops pearls thrown just before the fight started
+    // Stops pearls already in the air or held in stasis chambers
     @EventHandler(ignoreCancelled = true)
     public void onPearlLand(PlayerTeleportEvent e) {
-        if (e.getCause() == PlayerTeleportEvent.TeleportCause.ENDER_PEARL && fighting(e.getPlayer())) {
+        if (e.getCause() == PlayerTeleportEvent.TeleportCause.ENDER_PEARL) {
             e.setCancelled(true);
         }
     }

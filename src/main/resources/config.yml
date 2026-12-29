@@ -13,6 +13,7 @@ cooldowns:
   thief: 60
   time: 45
   storm: 30
+  speed: 30
 secondary-cooldown: 30
 special-cooldown: 60
 # Minutes before the same killer can take from the same victim again

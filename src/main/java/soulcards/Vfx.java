@@ -36,10 +36,12 @@ final class Vfx {
             case TIME -> Color.fromRGB(245, 200, 60);
             case STORM -> Color.fromRGB(255, 250, 120);
             case SPEED -> Color.fromRGB(170, 255, 0);
-            case BLOOD -> Color.fromRGB(140, 0, 25);
-            case VENOM -> Color.fromRGB(130, 150, 20);
-            case TIDE -> Color.fromRGB(30, 90, 230);
-            case QUAKE -> Color.fromRGB(190, 160, 120);
+            case BLOOD -> Color.fromRGB(130, 0, 20);
+            case TIDE -> Color.fromRGB(20, 70, 220);
+            case NATURE -> Color.fromRGB(60, 200, 60);
+            case ECHO -> Color.fromRGB(170, 240, 240);
+            case TITAN -> Color.fromRGB(190, 130, 60);
+            case HUNTER -> Color.fromRGB(230, 160, 0);
         };
     }
 
@@ -126,9 +128,8 @@ final class Vfx {
     }
 
     // Lightning when the ritual starts, then orbiting rings until it ends
-    static void ritual(SoulCards plugin, Player p, SoulCards.Card card, Location altar,
+    static void ritual(SoulCards plugin, Player p, Color colour, Location altar,
                        BooleanSupplier running) {
-        Color colour = colour(card);
         altar.getWorld().strikeLightningEffect(altar); // visual only, no damage
         int[] step = {0};
         plugin.getServer().getScheduler().runTaskTimer(plugin, task -> {
@@ -153,8 +154,7 @@ final class Vfx {
     }
 
     // Finale: the card rises and spins inside a helix, then explodes into shockwaves
-    static void upgraded(SoulCards plugin, Player p, SoulCards.Card card, Material icon) {
-        Color colour = colour(card);
+    static void upgraded(SoulCards plugin, Player p, Color colour, Material icon) {
         ItemDisplay floating = p.getWorld().spawn(above(p, 1), ItemDisplay.class, d -> {
             d.setItemStack(new ItemStack(icon));
             d.setBillboard(Display.Billboard.FIXED);

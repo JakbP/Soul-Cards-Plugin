@@ -15,9 +15,11 @@ cooldowns:
   storm: 30
   speed: 30
   blood: 30
-  venom: 20
-  tide: 20
-  quake: 25
+  tide: 25
+  nature: 30
+  echo: 35
+  titan: 30
+  hunter: 25
 secondary-cooldown: 30
 special-cooldown: 60
 # Minutes before the same killer can take from the same victim again
@@ -27,6 +29,10 @@ ritual-minutes:
   2: 3
   3: 5
   4: 20
+# Minutes to survive for each card slot expansion
+expand-minutes:
+  1: 30
+  2: 45
 
 # How much harder TNT minecarts hit players (1.0 = normal)
 cart-damage: 1.6

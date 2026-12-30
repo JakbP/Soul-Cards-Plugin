@@ -177,6 +177,22 @@ public class Rules implements Listener {
         if (e.getEntity() instanceof EnderCrystal) e.blockList().clear();
     }
 
+    // TNT minecarts hit players harder: cart-damage in config.yml multiplies what gets through armour
+    @SuppressWarnings("deprecation")
+    @EventHandler(priority = EventPriority.HIGH, ignoreCancelled = true)
+    public void onCartDamage(EntityDamageByEntityEvent e) {
+        if (!(e.getEntity() instanceof Player)
+                || !(e.getDamageSource().getDirectEntity() instanceof org.bukkit.entity.minecart.ExplosiveMinecart)) return;
+        double wanted = landed(e) * plugin.getConfig().getDouble("cart-damage", 1.6);
+        while (landed(e) < wanted && e.getDamage() < 200) e.setDamage(e.getDamage() + 0.5);
+    }
+
+    // Health plus absorption the hit will take off
+    @SuppressWarnings("deprecation")
+    private double landed(EntityDamageEvent e) {
+        return e.getFinalDamage() - e.getDamage(EntityDamageEvent.DamageModifier.ABSORPTION);
+    }
+
     // Respawn anchors (and beds, which share this damage type) hurt nothing
     @EventHandler(priority = EventPriority.LOW, ignoreCancelled = true)
     public void onAnchorDamage(EntityDamageEvent e) {

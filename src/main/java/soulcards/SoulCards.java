@@ -46,7 +46,7 @@ public class SoulCards extends JavaPlugin implements Listener {
 
     private static final int MAX_LEVEL = 4;
 
-    enum Card { DASH, GRAPPLE, WALL, FROST, PULSE, VANISH, STRENGTH, INFERNO, GRAVITY, MIRROR, THIEF, TIME, STORM, SPEED }
+    enum Card { DASH, GRAPPLE, WALL, FROST, PULSE, VANISH, STRENGTH, INFERNO, GRAVITY, MIRROR, THIEF, TIME, STORM, SPEED, BLOOD, VENOM, TIDE, QUAKE }
 
     private final Map<UUID, List<Card>> hands = new HashMap<>();
     private final Map<UUID, Integer> selected = new HashMap<>();
@@ -62,6 +62,7 @@ public class SoulCards extends JavaPlugin implements Listener {
     private Rules rules;
     private final Map<UUID, Long> hudPause = new HashMap<>();
     private Altars altars;
+    private NewCards newCards;
     private final Map<UUID, Long> lastCrouch = new HashMap<>();
     private final Map<UUID, Long> nextAbility = new HashMap<>();
     private final Map<UUID, Long> silenced = new HashMap<>();
@@ -132,6 +133,8 @@ public class SoulCards extends JavaPlugin implements Listener {
         getServer().getScheduler().runTaskTimer(this,
                 () -> getServer().getOnlinePlayers().forEach(this::showHud), 20L, 5L);
         getServer().getScheduler().runTaskTimer(this, this::passives, 20L, 20L);
+        newCards = new NewCards(this);
+        getServer().getPluginManager().registerEvents(newCards, this);
         Extras extras = new Extras(this);
         getServer().getPluginManager().registerEvents(extras, this);
         getCommand("string").setExecutor(extras);
@@ -365,6 +368,10 @@ public class SoulCards extends JavaPlugin implements Listener {
             case TIME -> Material.CLOCK;
             case STORM -> Material.LIGHTNING_ROD;
             case SPEED -> Material.SUGAR;
+            case BLOOD -> Material.REDSTONE;
+            case VENOM -> Material.SPIDER_EYE;
+            case TIDE -> Material.NAUTILUS_SHELL;
+            case QUAKE -> Material.POINTED_DRIPSTONE;
         };
     }
 
@@ -577,6 +584,7 @@ public class SoulCards extends JavaPlugin implements Listener {
             case STORM -> { return storm(p); }
             case GRAVITY -> pull(p, 10 + 3 * extra);
             case SPEED -> { return blitz(p, 14 + 2 * extra); }
+            case BLOOD, VENOM, TIDE, QUAKE -> { return newCards.cast(p, card, extra); }
         }
         return true;
     }
@@ -702,6 +710,7 @@ public class SoulCards extends JavaPlugin implements Listener {
                 t.getWorld().strikeLightningEffect(t.getLocation());
                 strike(t, 4, p);
             });
+            case BLOOD, VENOM, TIDE, QUAKE -> { return newCards.secondary(p, card); }
         }
         return true;
     }
@@ -790,6 +799,7 @@ public class SoulCards extends JavaPlugin implements Listener {
             });
             case GRAVITY -> blackHole(p);
             case SPEED -> overdrive(p);
+            case BLOOD, VENOM, TIDE, QUAKE -> { return newCards.special(p, card); }
             case MIRROR -> buff(p, PotionEffectType.ABSORPTION, 200, 3);
             case THIEF -> {
                 LivingEntity t = aimed(p);
@@ -871,7 +881,7 @@ public class SoulCards extends JavaPlugin implements Listener {
 
     // ---------- passives (from the equipped card) ----------
 
-    private Card equipped(Player p) {
+    Card equipped(Player p) {
         List<Card> h = usable(p);
         return h.isEmpty() ? null : h.get(selected.getOrDefault(p.getUniqueId(), 0) % h.size());
     }
@@ -892,6 +902,7 @@ public class SoulCards extends JavaPlugin implements Listener {
             case TIME -> "Haste I";
             case STORM -> "Every 5th melee hit does +1 heart";
             case SPEED -> "Sprint without being hit to build up to Speed III";
+            case BLOOD, VENOM, TIDE, QUAKE -> newCards.passiveText(card);
         };
     }
 
@@ -909,6 +920,10 @@ public class SoulCards extends JavaPlugin implements Listener {
                 case THIEF -> passive(p, PotionEffectType.NIGHT_VISION, 300);
                 case TIME -> passive(p, PotionEffectType.HASTE, 40);
                 case SPEED -> momentum(p);
+                case TIDE -> passive(p, PotionEffectType.DOLPHINS_GRACE, 40);
+                case QUAKE -> {
+                    if (p.isSneaking()) passive(p, PotionEffectType.RESISTANCE, 30);
+                }
                 default -> { }
             }
         }
@@ -1036,7 +1051,7 @@ public class SoulCards extends JavaPlugin implements Listener {
         return target == striking;
     }
 
-    private void strike(LivingEntity target, double amount, Player source) {
+    void strike(LivingEntity target, double amount, Player source) {
         striking = target;
         target.setNoDamageTicks(0); // a recent hit must not swallow this one
         target.damage(amount, source);
@@ -1058,11 +1073,11 @@ public class SoulCards extends JavaPlugin implements Listener {
         }
     }
 
-    private void buff(LivingEntity t, PotionEffectType type, int ticks, int amplifier) {
+    void buff(LivingEntity t, PotionEffectType type, int ticks, int amplifier) {
         t.addPotionEffect(new PotionEffect(type, ticks, amplifier));
     }
 
-    private List<LivingEntity> within(Player p, int radius) {
+    List<LivingEntity> within(Player p, int radius) {
         return p.getNearbyEntities(radius, radius, radius).stream()
                 .filter(this::isTarget).map(t -> (LivingEntity) t).toList();
     }
@@ -1106,7 +1121,7 @@ public class SoulCards extends JavaPlugin implements Listener {
         }
     }
 
-    private LivingEntity aimed(Player p) {
+    LivingEntity aimed(Player p) {
         if (p.getTargetEntity(20) instanceof LivingEntity t && isTarget(t)) return t;
         msg(p, "Look at a player or mob within 20 blocks.");
         return null;
@@ -1435,7 +1450,7 @@ public class SoulCards extends JavaPlugin implements Listener {
     }
 
     // Mobs and survival players, never villagers or armour stands
-    private boolean isTarget(Entity t) {
+    boolean isTarget(Entity t) {
         if (!(t instanceof LivingEntity) || t instanceof ArmorStand || t instanceof AbstractVillager) return false;
         return !(t instanceof Player other)
                 || (other.getGameMode() == GameMode.SURVIVAL && !rules.isProtected(other));

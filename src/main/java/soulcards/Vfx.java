@@ -36,6 +36,10 @@ final class Vfx {
             case TIME -> Color.fromRGB(245, 200, 60);
             case STORM -> Color.fromRGB(255, 250, 120);
             case SPEED -> Color.fromRGB(170, 255, 0);
+            case BLOOD -> Color.fromRGB(140, 0, 25);
+            case VENOM -> Color.fromRGB(130, 150, 20);
+            case TIDE -> Color.fromRGB(30, 90, 230);
+            case QUAKE -> Color.fromRGB(190, 160, 120);
         };
     }
 

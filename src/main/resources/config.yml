@@ -14,6 +14,10 @@ cooldowns:
   time: 45
   storm: 30
   speed: 30
+  blood: 30
+  venom: 20
+  tide: 20
+  quake: 25
 secondary-cooldown: 30
 special-cooldown: 60
 # Minutes before the same killer can take from the same victim again
@@ -23,3 +27,6 @@ ritual-minutes:
   2: 3
   3: 5
   4: 20
+
+# How much harder TNT minecarts hit players (1.0 = normal)
+cart-damage: 1.6

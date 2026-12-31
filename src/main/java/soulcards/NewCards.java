@@ -58,7 +58,7 @@ class NewCards implements Listener {
 
     private List<LivingEntity> around(Player owner, Location centre, double radius) {
         return centre.getWorld().getNearbyEntities(centre, radius, radius, radius).stream()
-                .filter(t -> t != owner && plugin.isTarget(t))
+                .filter(t -> t != owner && plugin.isTarget(t, owner))
                 .map(t -> (LivingEntity) t).toList();
     }
 
@@ -393,7 +393,7 @@ class NewCards implements Listener {
                 }
             }
             case ECHO -> p.getNearbyEntities(12, 12, 12).forEach(t -> {
-                if (t instanceof Player other && other.isSneaking() && plugin.isTarget(other)) {
+                if (t instanceof Player other && other.isSneaking() && plugin.isTarget(other, p)) {
                     other.addPotionEffect(new PotionEffect(PotionEffectType.GLOWING, 30, 0));
                 }
             });

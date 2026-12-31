@@ -3,6 +3,9 @@ version: '1.0'
 main: soulcards.SoulCards
 api-version: '1.21.11'
 commands:
+  teams:
+    description: Team up with other players
+    usage: "/teams invite <player> | accept | leave | kick <player> | friendlyfire | disband | list"
   string:
     description: Fill empty inventory slots with string
   soul:

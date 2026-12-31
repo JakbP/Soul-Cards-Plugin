@@ -49,7 +49,7 @@ public class SoulCards extends JavaPlugin implements Listener {
 
     private static final int MAX_LEVEL = 4;
 
-    enum Card { DASH, GRAPPLE, WALL, FROST, PULSE, VANISH, STRENGTH, INFERNO, GRAVITY, MIRROR, THIEF, TIME, STORM, SPEED, BLOOD, TIDE, NATURE, ECHO, TITAN, HUNTER }
+    enum Card { DASH, GRAPPLE, WALL, FROST, PULSE, VANISH, STRENGTH, INFERNO, GRAVITY, MIRROR, THIEF, TIME, STORM, SPEED, BLOOD, TIDE, NATURE, ECHO, TITAN, HUNTER, JACK, GLASS, BERSERK, VOID }
 
     private final Map<UUID, List<Card>> hands = new HashMap<>();
     private final Map<UUID, Integer> selected = new HashMap<>();
@@ -65,7 +65,10 @@ public class SoulCards extends JavaPlugin implements Listener {
     private Rules rules;
     private final Map<UUID, Long> hudPause = new HashMap<>();
     private Altars altars;
+    private Teams teams;
+    private Bounty bounty;
     private NewCards newCards;
+    private Cursed cursed;
     private NamespacedKey expandKey;
     private final Map<UUID, Long> lastCrouch = new HashMap<>();
     private final Map<UUID, Long> nextAbility = new HashMap<>();
@@ -126,6 +129,11 @@ public class SoulCards extends JavaPlugin implements Listener {
         expand.addIngredient(Material.PLAYER_HEAD);
         getServer().addRecipe(expand);
 
+        teams = new Teams(this);
+        getServer().getPluginManager().registerEvents(teams, this);
+        getCommand("teams").setExecutor(teams);
+        cursed = new Cursed(this);
+        getServer().getPluginManager().registerEvents(cursed, this);
         newCards = new NewCards(this);
         getServer().getPluginManager().registerEvents(newCards, this);
         dataFile = new File(getDataFolder(), "data.yml");
@@ -158,6 +166,8 @@ public class SoulCards extends JavaPlugin implements Listener {
             trail.addLast(p.getLocation());
             while (trail.size() > 12) trail.removeFirst();
         }), 0L, 20L);
+        bounty = new Bounty(this, teams, rules);
+        getServer().getPluginManager().registerEvents(bounty, this);
     }
 
     @Override
@@ -176,11 +186,12 @@ public class SoulCards extends JavaPlugin implements Listener {
         p.sendActionBar(message);
     }
 
+    // Kept short: "1 ✔" means ready, "1 12" means 12 seconds left
     private Component timer(String label, String key) {
         long left = cooldowns.getOrDefault(key, 0L) - System.currentTimeMillis();
         return left > 0
-                ? Component.text(label + " " + (left / 1000 + 1) + "s", NamedTextColor.RED)
-                : Component.text(label + " Ready", NamedTextColor.GREEN);
+                ? Component.text(label + " " + (left / 1000 + 1), NamedTextColor.RED)
+                : Component.text(label + " ✔", NamedTextColor.GREEN);
     }
 
     private void showHud(Player p) {
@@ -191,18 +202,19 @@ public class SoulCards extends JavaPlugin implements Listener {
         Card card = h.get(selected.getOrDefault(p.getUniqueId(), 0) % h.size());
         String key = p.getUniqueId() + ":" + card;
         int level = level(p, card);
-        Component gap = Component.text("  |  ", NamedTextColor.DARK_GRAY);
-
-        Component line = Component.text(card + (isCracked(p, card) ? " (cracked)" : " Lv" + level),
-                        textColour(card))
-                .append(gap).append(timer("1st", key))
-                .append(gap).append(level >= 2 ? timer("2nd", key + ":2")
-                        : Component.text("2nd Lv2", NamedTextColor.GRAY))
-                .append(gap).append(level >= MAX_LEVEL ? timer("Ult", key + ":3")
-                        : Component.text("Ult Lv4", NamedTextColor.GRAY));
+        Component gap = Component.text("  ");
+        Component line = Component.text(card + " " + (isCracked(p, card) ? "✖" : level), textColour(card))
+                .append(gap).append(timer("1", key));
+        // Locked moves are left out until the card is high enough level
+        if (level >= 2) line = line.append(gap).append(timer("2", key + ":2"));
+        if (level >= MAX_LEVEL) {
+            line = line.append(gap).append(charge(p) < chargeNeeded()
+                    ? Component.text("★ " + charge(p) * 100 / chargeNeeded() + "%", NamedTextColor.YELLOW)
+                    : timer("★", key + ":3"));
+        }
         long combat = rules.combatSeconds(p);
         if (combat > 0) {
-            line = line.append(gap).append(Component.text("Combat " + combat + "s", NamedTextColor.GOLD));
+            line = line.append(gap).append(Component.text("⚔ " + combat, NamedTextColor.GOLD));
         }
         p.sendActionBar(line);
     }
@@ -211,7 +223,7 @@ public class SoulCards extends JavaPlugin implements Listener {
 
     private List<Card> hand(Player p) {
         return hands.computeIfAbsent(p.getUniqueId(), id -> {
-            List<Card> all = new ArrayList<>(List.of(Card.values()));
+            List<Card> all = dealable();
             Collections.shuffle(all);
             return new ArrayList<>(all.subList(0, 3));
         });
@@ -392,6 +404,10 @@ public class SoulCards extends JavaPlugin implements Listener {
             case ECHO -> Material.ECHO_SHARD;
             case TITAN -> Material.ANVIL;
             case HUNTER -> Material.BOW;
+            case JACK -> Material.NETHER_STAR;
+            case GLASS -> Material.GLASS;
+            case BERSERK -> Material.IRON_AXE;
+            case VOID -> Material.ENDER_EYE;
         };
     }
 
@@ -524,7 +540,7 @@ public class SoulCards extends JavaPlugin implements Listener {
             case THIEF -> burst(w, at, card, 40, Sound.ENTITY_ITEM_PICKUP);
             case TIME -> burst(w, at, card, 60, Sound.BLOCK_BEACON_DEACTIVATE);
             case SPEED -> burst(w, at, card, 60, Sound.ENTITY_BREEZE_WIND_BURST);
-            case BLOOD, TIDE, NATURE, ECHO, TITAN, HUNTER ->
+            case BLOOD, TIDE, NATURE, ECHO, TITAN, HUNTER, JACK, GLASS, BERSERK, VOID ->
                     burst(w, at, card, 60, Sound.ENTITY_EVOKER_CAST_SPELL);
             case STORM -> burst(w, at, card, 60, Sound.ENTITY_LIGHTNING_BOLT_THUNDER);
         }
@@ -607,6 +623,8 @@ public class SoulCards extends JavaPlugin implements Listener {
             case GRAVITY -> pull(p, 10 + 3 * extra);
             case SPEED -> { return blitz(p, 14 + 2 * extra); }
             case BLOOD, TIDE, NATURE, ECHO, TITAN, HUNTER -> { return newCards.primary(p, card, extra); }
+            case GLASS, BERSERK, VOID -> { return cursed.primary(p, card); }
+            case JACK -> { return jackMove(p, false); }
         }
         return true;
     }
@@ -710,7 +728,7 @@ public class SoulCards extends JavaPlugin implements Listener {
             case GRAVITY -> {
                 for (Entity t : p.getNearbyEntities(10, 10, 10)) {
                     if (t instanceof ArmorStand || t instanceof Hanging || t instanceof Display
-                            || t instanceof AbstractVillager) continue;
+                            || t instanceof AbstractVillager || teams.same(p, t)) continue;
                     Vector away = t.getLocation().toVector().subtract(p.getLocation().toVector()).setY(0);
                     if (away.lengthSquared() < 0.01) away = new Vector(1, 0, 0);
                     t.setVelocity(away.normalize().multiply(1.4).setY(0.4));
@@ -729,6 +747,8 @@ public class SoulCards extends JavaPlugin implements Listener {
                 buff(p, PotionEffectType.HASTE, 160, 1);
             }
             case BLOOD, TIDE, NATURE, ECHO, TITAN, HUNTER -> { return newCards.secondary(p, card); }
+            case GLASS, BERSERK, VOID -> { return cursed.secondary(p, card); }
+            case JACK -> { return jackMove(p, true); }
             case STORM -> nearby(p).forEach(t -> {
                 t.getWorld().strikeLightningEffect(t.getLocation());
                 strike(t, 4, p);
@@ -765,7 +785,17 @@ public class SoulCards extends JavaPlugin implements Listener {
                     NamedTextColor.RED));
             return;
         }
+        if (charge(p) < chargeNeeded()) {
+            flash(p, Component.text("Ultimate " + charge(p) * 100 / chargeNeeded()
+                    + "% charged: hit players or kill mobs", NamedTextColor.RED));
+            return;
+        }
+        if (card == Card.JACK) {
+            openJackMenu(p);
+            return;
+        }
         if (!special(p, card)) return;
+        ultCharge.remove(p.getUniqueId());
         startDelay(p);
         cooldowns.put(key, now + getConfig().getLong("special-cooldown") * 1000);
         burst(p.getWorld(), p.getLocation().add(0, 1, 0), card, 100, Sound.ENTITY_WITHER_SPAWN);
@@ -781,7 +811,7 @@ public class SoulCards extends JavaPlugin implements Listener {
                 for (int i = 1; i <= 8; i++) {
                     Location point = p.getLocation().add(look.clone().multiply(i));
                     for (Entity t : p.getWorld().getNearbyEntities(point, 1.5, 1.5, 1.5)) {
-                        if (t != p && isTarget(t)) path.add((LivingEntity) t);
+                        if (t != p && isTarget(t, p)) path.add((LivingEntity) t);
                     }
                 }
                 path.forEach(t -> strike(t, 6, p));
@@ -822,6 +852,7 @@ public class SoulCards extends JavaPlugin implements Listener {
             case GRAVITY -> blackHole(p);
             case SPEED -> overdrive(p);
             case BLOOD, TIDE, NATURE, ECHO, TITAN, HUNTER -> { return newCards.special(p, card); }
+            case GLASS, BERSERK, VOID -> { return cursed.special(p, card); }
             case MIRROR -> buff(p, PotionEffectType.ABSORPTION, 200, 3);
             case THIEF -> {
                 LivingEntity t = aimed(p);
@@ -855,7 +886,7 @@ public class SoulCards extends JavaPlugin implements Listener {
 
     // SPEED first move: rush to the enemy you are looking at and hit them
     private boolean blitz(Player p, int range) {
-        if (!(p.getTargetEntity(range) instanceof LivingEntity t) || !isTarget(t)) {
+        if (!(p.getTargetEntity(range) instanceof LivingEntity t) || !isTarget(t, p)) {
             msg(p, "Look at a player or mob within " + range + " blocks.");
             return false;
         }
@@ -905,7 +936,9 @@ public class SoulCards extends JavaPlugin implements Listener {
 
     Card equipped(Player p) {
         List<Card> h = usable(p);
-        return h.isEmpty() ? null : h.get(selected.getOrDefault(p.getUniqueId(), 0) % h.size());
+        if (h.isEmpty()) return null;
+        Card card = h.get(selected.getOrDefault(p.getUniqueId(), 0) % h.size());
+        return card == Card.JACK ? jackPassive(p) : card;
     }
 
     private String passiveText(Card card) {
@@ -930,6 +963,10 @@ public class SoulCards extends JavaPlugin implements Listener {
             case ECHO -> "Nearby sneaking players glow";
             case TITAN -> "Take much less knockback";
             case HUNTER -> "Players you shoot glow";
+            case JACK -> "A random card's passive, changing every minute";
+            case GLASS -> "CURSED: deal and take 30% more damage";
+            case BERSERK -> "CURSED: Strength at low health, but food won't heal you";
+            case VOID -> "CURSED: Speed II, but 3 fewer hearts";
         };
     }
 
@@ -937,6 +974,7 @@ public class SoulCards extends JavaPlugin implements Listener {
         for (Player p : getServer().getOnlinePlayers()) {
             Card card = p.isDead() ? null : equipped(p);
             newCards.passive(p, card);
+            cursed.passive(p, card);
             if (card != Card.SPEED || !p.isSprinting()) running.remove(p.getUniqueId());
             if (card == null) continue;
             switch (card) {
@@ -1053,7 +1091,7 @@ public class SoulCards extends JavaPlugin implements Listener {
             p.getWorld().spawnParticle(Particle.DUST, point, 12, 0.3, 0.3, 0.3, 0, dust);
             p.getWorld().spawnParticle(Particle.FLAME, point, 4, 0.2, 0.2, 0.2, 0.02);
             for (Entity t : p.getWorld().getNearbyEntities(point, 1.2, 1.2, 1.2)) {
-                if (t != p && isTarget(t) && hit.add((LivingEntity) t)) {
+                if (t != p && isTarget(t, p) && hit.add((LivingEntity) t)) {
                     strike((LivingEntity) t, 5 + extra, p);
                     t.setFireTicks(80);
                 }
@@ -1103,7 +1141,7 @@ public class SoulCards extends JavaPlugin implements Listener {
 
     private List<LivingEntity> within(Player p, int radius) {
         return p.getNearbyEntities(radius, radius, radius).stream()
-                .filter(this::isTarget).map(t -> (LivingEntity) t).toList();
+                .filter(t -> isTarget(t, p)).map(t -> (LivingEntity) t).toList();
     }
 
     // Temporary hollow glass box around a target, for 4 seconds
@@ -1137,7 +1175,7 @@ public class SoulCards extends JavaPlugin implements Listener {
                 centre.getWorld().spawnParticle(Particle.DUST, centre, 80, 0.8, 0.8, 0.8, 0,
                         new Particle.DustOptions(Vfx.colour(Card.GRAVITY), 1.8f));
                 for (Entity t : centre.getWorld().getNearbyEntities(centre, 8, 8, 8)) {
-                    if (t == p || !isTarget(t)) continue;
+                    if (t == p || !isTarget(t, p)) continue;
                     Vector in = centre.toVector().subtract(t.getLocation().toVector());
                     if (in.lengthSquared() > 1) t.setVelocity(in.normalize().multiply(0.6));
                 }
@@ -1146,7 +1184,7 @@ public class SoulCards extends JavaPlugin implements Listener {
     }
 
     LivingEntity aimed(Player p) {
-        if (p.getTargetEntity(20) instanceof LivingEntity t && isTarget(t)) return t;
+        if (p.getTargetEntity(20) instanceof LivingEntity t && isTarget(t, p)) return t;
         msg(p, "Look at a player or mob within 20 blocks.");
         return null;
     }
@@ -1184,6 +1222,7 @@ public class SoulCards extends JavaPlugin implements Listener {
             List<Card> options = new ArrayList<>(hand(target));
             options.removeAll(hand(p));
             options.remove(Card.THIEF);
+            options.remove(Card.JACK);
             if (options.isEmpty()) continue;
             Card card = options.get(random.nextInt(options.size()));
             UUID id = p.getUniqueId();
@@ -1226,7 +1265,7 @@ public class SoulCards extends JavaPlugin implements Listener {
         Location at = target.getLocation().add(0.5, 1, 0.5);
         p.getWorld().strikeLightningEffect(at);
         for (Entity t : p.getWorld().getNearbyEntities(at, 3, 3, 3)) {
-            if (t instanceof LivingEntity living && !t.equals(p) && isTarget(t)) {
+            if (t instanceof LivingEntity living && !t.equals(p) && isTarget(t, p)) {
                 strike(living, 6 + 2 * (level(p, Card.STORM) - 1), p);
             }
         }
@@ -1258,6 +1297,7 @@ public class SoulCards extends JavaPlugin implements Listener {
             if (t instanceof ArmorStand || t instanceof Hanging || t instanceof Display
                             || t instanceof AbstractVillager) continue;
             if (t instanceof Player other && other.getGameMode() != GameMode.SURVIVAL) continue;
+            if (teams.same(p, t)) continue;
             Vector in = p.getLocation().toVector().subtract(t.getLocation().toVector());
             double distance = in.length();
             if (distance < 1.5) continue;
@@ -1314,17 +1354,19 @@ public class SoulCards extends JavaPlugin implements Listener {
     private void reroll(Player p, ItemStack item) {
         List<Card> h = hand(p);
         int count = Math.max(1, h.size());
-        if (count >= Card.values().length) {
+        if (count >= dealable().size()) {
             msg(p, "You already hold every card.");
             return;
         }
         List<Card> old = new ArrayList<>(h);
-        List<Card> all = new ArrayList<>(List.of(Card.values()));
+        List<Card> all = dealable();
         do {
             Collections.shuffle(all);
         } while (new HashSet<>(all.subList(0, count)).equals(new HashSet<>(old)));
+        boolean jack = h.contains(Card.JACK);
         h.clear();
         h.addAll(all.subList(0, count));
+        if (jack) h.set(0, Card.JACK); // rerolling never loses JACK
         item.setAmount(item.getAmount() - 1);
         save();
         p.playSound(p, Sound.ITEM_TOTEM_USE, 0.6f, 1.4f);
@@ -1358,20 +1400,167 @@ public class SoulCards extends JavaPlugin implements Listener {
 
     // ---------- dragon egg ----------
 
-    // In the off hand: 20 hearts in total and Resistance II
+    // In the off hand: 20 hearts in total, Resistance I and Regeneration I
     private void dragonEgg(Player p) {
-        if (p.isDead()) return;
+        if (p.isDead()) {
+            hideEggBar(p);
+            return;
+        }
         AttributeInstance health = p.getAttribute(Attribute.MAX_HEALTH);
         NamespacedKey key = new NamespacedKey(this, "dragon_egg");
         boolean active = health.getModifier(key) != null;
+        if (p.getInventory().getItemInOffHand().getType() == Material.DRAGON_EGG) showEggBar(p);
+        else hideEggBar(p);
         if (p.getInventory().getItemInOffHand().getType() == Material.DRAGON_EGG) {
             // Temporary, so it is never saved to the player
             if (!active) health.addTransientModifier(
                     new AttributeModifier(key, 20, AttributeModifier.Operation.ADD_NUMBER));
-            p.addPotionEffect(new PotionEffect(PotionEffectType.RESISTANCE, 30, 1, true, false, true));
+            p.addPotionEffect(new PotionEffect(PotionEffectType.RESISTANCE, 30, 0, true, false, true));
+            // Regeneration only heals if it is left to count down, so renew it just before it ends
+            PotionEffect regen = p.getPotionEffect(PotionEffectType.REGENERATION);
+            if (regen == null || regen.getDuration() < 10) {
+                p.addPotionEffect(new PotionEffect(PotionEffectType.REGENERATION, 100, 0, true, false, true));
+            }
         } else if (active) {
             health.removeModifier(key);
+            PotionEffect regen = p.getPotionEffect(PotionEffectType.REGENERATION);
+            if (regen != null && regen.isAmbient() && !regen.hasParticles()) {
+                p.removePotionEffect(PotionEffectType.REGENERATION);
+            }
             if (p.getHealth() > health.getValue()) p.setHealth(health.getValue());
+        }
+    }
+
+    @EventHandler(ignoreCancelled = true)
+    public void onEggPlace(org.bukkit.event.block.BlockPlaceEvent e) {
+        if (e.getHand() == org.bukkit.inventory.EquipmentSlot.OFF_HAND
+                && e.getBlockPlaced().getType() == Material.DRAGON_EGG) {
+            e.setCancelled(true);
+        }
+    }
+
+    // ---------- egg tracker: everyone sees where the holder is ----------
+
+    private final Map<UUID, net.kyori.adventure.bossbar.BossBar> eggBars = new HashMap<>();
+
+    private void showEggBar(Player p) {
+        Location at = p.getLocation();
+        Component text = Component.text("Dragon Egg: " + p.getName() + " at " + at.getBlockX() + " "
+                + at.getBlockY() + " " + at.getBlockZ() + " (" + at.getWorld().getName() + ")",
+                NamedTextColor.LIGHT_PURPLE);
+        var bar = eggBars.computeIfAbsent(p.getUniqueId(), id -> net.kyori.adventure.bossbar.BossBar.bossBar(
+                text, 1f, net.kyori.adventure.bossbar.BossBar.Color.PURPLE,
+                net.kyori.adventure.bossbar.BossBar.Overlay.PROGRESS));
+        bar.name(text);
+        getServer().getOnlinePlayers().forEach(o -> o.showBossBar(bar));
+    }
+
+    private void hideEggBar(Player p) {
+        var bar = eggBars.remove(p.getUniqueId());
+        if (bar != null) getServer().getOnlinePlayers().forEach(o -> o.hideBossBar(bar));
+    }
+
+    @EventHandler
+    public void onEggHolderQuit(org.bukkit.event.player.PlayerQuitEvent e) {
+        hideEggBar(e.getPlayer());
+    }
+
+    // ---------- ultimate charge ----------
+
+    private final Map<UUID, Integer> ultCharge = new HashMap<>();
+    private final Map<UUID, Long> lastCharge = new HashMap<>();
+
+    private int chargeNeeded() {
+        return getConfig().getInt("ult-charge", 100); // 0 turns charging off
+    }
+
+    private int charge(Player p) {
+        return ultCharge.getOrDefault(p.getUniqueId(), 0);
+    }
+
+    private void addCharge(Player p, int amount) {
+        int before = charge(p);
+        int after = Math.min(chargeNeeded(), before + amount);
+        ultCharge.put(p.getUniqueId(), after);
+        if (before < chargeNeeded() && after >= chargeNeeded()) {
+            flash(p, Component.text("Ultimate charged!", NamedTextColor.GOLD));
+            p.playSound(p, Sound.BLOCK_BEACON_POWER_SELECT, 1f, 1.5f);
+        }
+    }
+
+    // HIGH, so card moves can still be told apart and are not counted
+    @EventHandler(ignoreCancelled = true, priority = EventPriority.HIGH)
+    public void onChargeHit(EntityDamageByEntityEvent e) {
+        if (!(e.getEntity() instanceof Player victim) || isCardHit(victim)) return;
+        Entity source = e.getDamager();
+        if (source instanceof org.bukkit.entity.Projectile shot && shot.getShooter() instanceof Player shooter) {
+            source = shooter;
+        }
+        if (!(source instanceof Player p) || p.equals(victim) || e.getFinalDamage() <= 0) return;
+        long now = System.currentTimeMillis();
+        if (now - lastCharge.getOrDefault(p.getUniqueId(), 0L) < 500) return; // no spam clicking
+        lastCharge.put(p.getUniqueId(), now);
+        addCharge(p, 5);
+    }
+
+    @EventHandler
+    public void onChargeKill(org.bukkit.event.entity.EntityDeathEvent e) {
+        if (e.getEntity() instanceof Player dead) {
+            ultCharge.remove(dead.getUniqueId());
+        } else if (e.getEntity() instanceof org.bukkit.entity.Enemy && e.getEntity().getKiller() != null) {
+            addCharge(e.getEntity().getKiller(), 10);
+        }
+    }
+
+    // ---------- items banned from ender chests ----------
+
+    private boolean banned(ItemStack item) {
+        if (item == null || item.getType().isAir()) return false;
+        Material type = item.getType();
+        if (type == Material.DRAGON_EGG || type == Material.MACE
+                || (type.name().startsWith("NETHERITE_") && !type.name().endsWith("_TEMPLATE"))) {
+            return true;
+        }
+        // No sneaking them in inside a shulker box or bundle
+        var meta = item.getItemMeta();
+        if (meta instanceof org.bukkit.inventory.meta.BundleMeta bundle) {
+            return bundle.getItems().stream().anyMatch(this::banned);
+        }
+        if (meta instanceof org.bukkit.inventory.meta.BlockStateMeta block
+                && block.getBlockState() instanceof org.bukkit.block.ShulkerBox box) {
+            return Arrays.stream(box.getInventory().getContents()).anyMatch(this::banned);
+        }
+        return false;
+    }
+
+    @EventHandler(ignoreCancelled = true)
+    public void onEnderChestClick(InventoryClickEvent e) {
+        var top = e.getView().getTopInventory();
+        if (top.getType() != org.bukkit.event.inventory.InventoryType.ENDER_CHEST) return;
+        boolean blocked = false;
+        if (e.getRawSlot() >= 0 && e.getRawSlot() < top.getSize()) {
+            var click = e.getClick();
+            blocked = banned(e.getCursor())
+                    || (click == org.bukkit.event.inventory.ClickType.NUMBER_KEY
+                        && banned(e.getWhoClicked().getInventory().getItem(e.getHotbarButton())))
+                    || (click == org.bukkit.event.inventory.ClickType.SWAP_OFFHAND
+                        && banned(e.getWhoClicked().getInventory().getItemInOffHand()));
+        } else if (e.isShiftClick()) {
+            blocked = banned(e.getCurrentItem());
+        }
+        if (blocked) {
+            e.setCancelled(true);
+            e.getWhoClicked().sendMessage(Component.text("That can't go in an ender chest.", NamedTextColor.RED));
+        }
+    }
+
+    @EventHandler(ignoreCancelled = true)
+    public void onEnderChestDrag(InventoryDragEvent e) {
+        var top = e.getView().getTopInventory();
+        if (top.getType() == org.bukkit.event.inventory.InventoryType.ENDER_CHEST
+                && banned(e.getOldCursor())
+                && e.getRawSlots().stream().anyMatch(slot -> slot < top.getSize())) {
+            e.setCancelled(true);
         }
     }
 
@@ -1403,7 +1592,7 @@ public class SoulCards extends JavaPlugin implements Listener {
     Card addSlot(Player p) {
         levels.set(p.getUniqueId() + ".slots", maxCards(p) - BASE_SLOTS + 1);
         List<Card> h = hand(p);
-        List<Card> options = new ArrayList<>(List.of(Card.values()));
+        List<Card> options = dealable();
         options.removeAll(h);
         Card gained = brokenFirst(p, options);
         h.add(gained);
@@ -1422,7 +1611,7 @@ public class SoulCards extends JavaPlugin implements Listener {
             msg(p, "All your card slots are already filled.");
             return;
         }
-        List<Card> options = new ArrayList<>(List.of(Card.values()));
+        List<Card> options = dealable();
         options.removeAll(h);
         Card gained = brokenFirst(p, options);
         h.add(gained);
@@ -1500,11 +1689,11 @@ public class SoulCards extends JavaPlugin implements Listener {
     private void rerollOne(Player p, Card old) {
         ItemStack item = p.getInventory().getItemInMainHand();
         List<Card> h = hand(p);
-        if (!has(item, swapKey) || !h.contains(old)) {
+        if (!has(item, swapKey) || !h.contains(old) || old == Card.JACK) {
             msg(p, "Hold the Card Swapper and pick one of your own cards.");
             return;
         }
-        List<Card> options = new ArrayList<>(List.of(Card.values()));
+        List<Card> options = dealable();
         options.removeAll(h);
         if (options.isEmpty()) {
             msg(p, "You already hold every card.");
@@ -1522,13 +1711,18 @@ public class SoulCards extends JavaPlugin implements Listener {
     @EventHandler
     public void onCraft(PrepareItemCraftEvent e) {
         for (ItemStack item : e.getInventory().getMatrix()) {
-            if (isDeck(item) || isReroller(item) || has(item, restoreKey) || has(item, upgradeKey) || has(item, swapKey) || has(item, repairKey) || has(item, expandKey)) {
+            if (isDeck(item) || isReroller(item) || has(item, restoreKey) || has(item, upgradeKey) || has(item, swapKey) || has(item, repairKey) || has(item, expandKey) || bounty.isContract(item)) {
                 e.getInventory().setResult(null);
             }
         }
     }
 
     // Mobs and survival players, never villagers or armour stands
+    // A valid target for this player's moves: teammates are left alone
+    boolean isTarget(Entity t, Player source) {
+        return isTarget(t) && !teams.same(source, t);
+    }
+
     boolean isTarget(Entity t) {
         if (!(t instanceof LivingEntity) || t instanceof ArmorStand || t instanceof AbstractVillager) return false;
         return !(t instanceof Player other)
@@ -1537,7 +1731,7 @@ public class SoulCards extends JavaPlugin implements Listener {
 
     private List<LivingEntity> nearby(Player p) {
         return p.getNearbyEntities(6, 6, 6).stream()
-                .filter(t -> isTarget(t) && t.getLocation().distanceSquared(p.getLocation()) <= 36)
+                .filter(t -> isTarget(t, p) && t.getLocation().distanceSquared(p.getLocation()) <= 36)
                 .map(t -> (LivingEntity) t)
                 .toList();
     }
@@ -1589,6 +1783,16 @@ public class SoulCards extends JavaPlugin implements Listener {
 
         // Every death costs one card slot, along with that card's upgrades
         List<Card> h = hand(victim);
+        if (h.remove(Card.JACK)) {
+            if (killer != null && !killer.equals(victim)) {
+                hand(killer).add(Card.JACK); // even if their slots are full
+                getServer().broadcast(Component.text(killer.getName() + " took the JACK card from "
+                        + victim.getName() + "!", NamedTextColor.GOLD));
+            } else {
+                getServer().broadcast(Component.text("The JACK card was lost and can be given out again.",
+                        NamedTextColor.GOLD));
+            }
+        }
         // One death cracks a card, the next breaks it. A last card is always safe.
         if (h.size() > 1) {
             Card broken = h.stream().filter(c -> isCracked(victim, c)).findFirst().orElse(null);
@@ -1611,7 +1815,7 @@ public class SoulCards extends JavaPlugin implements Listener {
 
         List<Card> mine = hand(killer);
         if (mine.size() < maxCards(killer)) {
-            List<Card> options = new ArrayList<>(List.of(Card.values()));
+            List<Card> options = dealable();
             options.removeAll(mine);
             Card gained = brokenFirst(killer, options);
             mine.add(gained);
@@ -1635,13 +1839,115 @@ public class SoulCards extends JavaPlugin implements Listener {
     }
 
     private int level(Player p, Card card) {
+        Integer borrowedLevel = levelOverride.get(p.getUniqueId());
+        if (borrowedLevel != null && card != Card.JACK) return borrowedLevel;
         if (isCracked(p, card)) return 1;
         return levels.getInt(p.getUniqueId() + "." + card, 1);
     }
 
-    // Level 1 = full cooldown, level 2 = 80%, level 3 = 60%
+    // Level 1 = full cooldown, level 2 = 80%, level 3 = 60%, level 4 = 55%
     private long cooldownMillis(Player p, Card card, String path) {
-        return getConfig().getLong(path) * (1200 - 200L * level(p, card));
+        int level = level(p, card);
+        return getConfig().getLong(path) * (level >= MAX_LEVEL ? 550 : 1200 - 200L * level);
+    }
+
+    // ---------- JACK of all trades: only one in the world ----------
+
+    private final Map<UUID, Integer> levelOverride = new HashMap<>();
+    private final Map<UUID, Card> jackRolled = new HashMap<>();
+    private final Map<UUID, Long> jackRolledAt = new HashMap<>();
+    private final Map<UUID, List<Card>> jackOffer = new HashMap<>();
+
+    private static class JackMenu implements InventoryHolder {
+        Inventory inventory;
+        @Override
+        public Inventory getInventory() { return inventory; }
+    }
+
+    // Every card that can be dealt at random
+    private static List<Card> dealable() {
+        List<Card> cards = new ArrayList<>(List.of(Card.values()));
+        cards.remove(Card.JACK);
+        return cards;
+    }
+
+    // What JACK can borrow: no cursed cards
+    private List<Card> borrowable() {
+        List<Card> cards = dealable();
+        cards.removeAll(List.of(Card.THIEF, Card.GLASS, Card.BERSERK, Card.VOID));
+        Collections.shuffle(cards);
+        return cards;
+    }
+
+    private Card jackPassive(Player p) {
+        UUID id = p.getUniqueId();
+        if (System.currentTimeMillis() - jackRolledAt.getOrDefault(id, 0L) > 60000) {
+            jackRolledAt.put(id, System.currentTimeMillis());
+            jackRolled.put(id, borrowable().get(0));
+            msg(p, "Jack passive: " + passiveText(jackRolled.get(id)));
+        }
+        return jackRolled.get(id);
+    }
+
+    // Runs another card's move one level below your JACK
+    private boolean jackMove(Player p, boolean second) {
+        List<Card> pool = borrowable();
+        if (second) pool.remove(Card.ECHO); // needs two presses
+        Card rolled = pool.get(0);
+        levelOverride.put(p.getUniqueId(), Math.max(1, level(p, Card.JACK) - 1));
+        try {
+            msg(p, "Jack rolled " + rolled);
+            return second ? secondary(p, rolled) : cast(p, rolled);
+        } finally {
+            levelOverride.remove(p.getUniqueId());
+        }
+    }
+
+    // Three random ultimates; the offer stays the same until one is used
+    private void openJackMenu(Player p) {
+        List<Card> offer = jackOffer.computeIfAbsent(p.getUniqueId(), id -> borrowable().subList(0, 3));
+        JackMenu menu = new JackMenu();
+        menu.inventory = getServer().createInventory(menu, 9, Component.text("Wild Card: pick an ultimate"));
+        for (int i = 0; i < offer.size(); i++) {
+            menu.inventory.setItem(2 + 2 * i, face(offer.get(i), false));
+        }
+        p.openInventory(menu.inventory);
+    }
+
+    @EventHandler
+    public void onJackPick(InventoryClickEvent e) {
+        if (!(e.getView().getTopInventory().getHolder() instanceof JackMenu)) return;
+        e.setCancelled(true);
+        if (!(e.getWhoClicked() instanceof Player p)) return;
+        List<Card> offer = jackOffer.get(p.getUniqueId());
+        int slot = e.getRawSlot();
+        if (offer == null || !hand(p).contains(Card.JACK) || (slot != 2 && slot != 4 && slot != 6)) return;
+        Card chosen = offer.get((slot - 2) / 2);
+        getServer().getScheduler().runTask(this, () -> {
+            p.closeInventory();
+            String key = p.getUniqueId() + ":" + Card.JACK + ":3";
+            if (cooldowns.getOrDefault(key, 0L) > System.currentTimeMillis()
+                    || charge(p) < chargeNeeded() || isSilenced(p) || !special(p, chosen)) return;
+            jackOffer.remove(p.getUniqueId());
+            ultCharge.remove(p.getUniqueId());
+            startDelay(p);
+            cooldowns.put(key, System.currentTimeMillis() + getConfig().getLong("special-cooldown") * 1000);
+            flash(p, Component.text("WILD CARD: " + chosen, textColour(Card.JACK)));
+        });
+    }
+
+    @EventHandler
+    public void onJackDrag(InventoryDragEvent e) {
+        if (e.getView().getTopInventory().getHolder() instanceof JackMenu) e.setCancelled(true);
+    }
+
+    private String jackOwner() {
+        for (var entry : hands.entrySet()) {
+            if (entry.getValue().contains(Card.JACK)) {
+                return getServer().getOfflinePlayer(entry.getKey()).getName();
+            }
+        }
+        return null;
     }
 
     // ---------- commands ----------
@@ -1651,6 +1957,21 @@ public class SoulCards extends JavaPlugin implements Listener {
         if (args.length == 2 && args[0].equalsIgnoreCase("altar")) {
             if (!(sender instanceof Player admin) || !sender.hasPermission("soulcards.admin")) return false;
             altars.command(admin, args[1]);
+            return true;
+        }
+        if (args.length == 2 && args[0].equalsIgnoreCase("jack")) {
+            if (!sender.hasPermission("soulcards.admin")) return false;
+            Player target = getServer().getPlayerExact(args[1]);
+            if (target == null) return false;
+            String owner = jackOwner();
+            if (owner != null) {
+                sender.sendMessage(owner + " already has the only Jack card.");
+                return true;
+            }
+            hand(target).add(Card.JACK);
+            save();
+            getServer().broadcast(Component.text(target.getName() + " received the only JACK card!",
+                    NamedTextColor.GOLD));
             return true;
         }
         if (args.length == 2 && args[0].equalsIgnoreCase("resetlimit")) {

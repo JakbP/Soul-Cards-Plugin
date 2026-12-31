@@ -183,7 +183,7 @@ public class Rules implements Listener {
     public void onCartDamage(EntityDamageByEntityEvent e) {
         if (!(e.getEntity() instanceof Player)
                 || !(e.getDamageSource().getDirectEntity() instanceof org.bukkit.entity.minecart.ExplosiveMinecart)) return;
-        double wanted = landed(e) * plugin.getConfig().getDouble("cart-damage", 1.6);
+        double wanted = landed(e) * plugin.getConfig().getDouble("cart-damage", 1.4);
         while (landed(e) < wanted && e.getDamage() < 200) e.setDamage(e.getDamage() + 0.5);
     }
 

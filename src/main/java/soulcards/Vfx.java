@@ -42,6 +42,10 @@ final class Vfx {
             case ECHO -> Color.fromRGB(170, 240, 240);
             case TITAN -> Color.fromRGB(190, 130, 60);
             case HUNTER -> Color.fromRGB(230, 160, 0);
+            case JACK -> Color.fromRGB(255, 205, 40);
+            case GLASS -> Color.fromRGB(255, 190, 220);
+            case BERSERK -> Color.fromRGB(230, 50, 30);
+            case VOID -> Color.fromRGB(100, 40, 160);
         };
     }
 
